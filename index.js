@@ -16,7 +16,7 @@ h1{font-size:23px;margin:0}.sub,.hint{color:#9eacc9;font-size:13px;margin-top:5p
 label{display:block;font-size:13px;color:#c6d2eb;margin:17px 0 7px}input{width:100%;border:1px solid #354565;background:#0c1428;color:#fff;border-radius:10px;padding:13px 14px;font-size:15px;outline:none}
 .row{display:grid;grid-template-columns:1fr 1fr;gap:12px}button{margin-top:22px;width:100%;border:0;border-radius:10px;padding:14px;background:#dce6ff;color:#111827;font-weight:800;font-size:15px;cursor:pointer}button:disabled{opacity:.55}
 #stop{background:#354565;color:white;margin-top:10px}.status{margin-top:18px;padding:13px;border:1px solid #354565;background:#0c1428;border-radius:10px;color:#c6d2eb;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
-</style></head><body><main>
+.training{margin-top:18px;padding:14px;border:1px solid #354565;background:#0c1428;border-radius:12px}.training h2{font-size:15px;margin:0 0 10px}.training select{width:100%;border:1px solid #354565;background:#131b30;color:#fff;border-radius:9px;padding:11px}.training button{margin-top:10px;padding:10px;font-size:13px}.metrics{font-size:12px;color:#aebcda;line-height:1.7;margin-top:10px;white-space:pre-line}</style></head><body><main>
 <div class="brand"><div class="logo">E</div><div><h1>ERV Bot</h1><div class="sub">Conexión HaxBall desde tu navegador</div></div></div>
 <form id="form">
 <label for="room">Enlace de la sala HaxBall</label><input id="room" type="url" placeholder="https://www.haxball.com/play?c=..." required>
@@ -25,7 +25,7 @@ label{display:block;font-size:13px;color:#c6d2eb;margin:17px 0 7px}input{width:1
 <button id="join" type="submit">Entrar a la sala</button><button id="stop" type="button">Desconectar</button>
 </form>
 <div class="status" id="status">Listo. Usá únicamente salas propias, privadas o con permiso del anfitrión.</div>
-<div class="hint">ERV ahora conecta desde este navegador. Mantené esta pestaña abierta mientras juega. Si la cerrás, el bot se desconecta.</div>
+<section class="training"><h2>Centro de entrenamiento</h2><label for="mode">Modo de ERV</label><select id="mode"><option value="play">Jugar</option><option value="observe">Observar partida</option><option value="practice">Entrenamiento guiado</option></select><div class="metrics" id="samples">0 situaciones guardadas</div><div class="metrics" id="analysis">Esperando una partida para analizar.</div><button id="export" type="button">Exportar ejemplos de entrenamiento</button></section><div class="hint">ERV ahora conecta desde este navegador. Mantené esta pestaña abierta mientras juega. Si la cerrás, el bot se desconecta.</div>
 </main>
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/json5.min.js"></script>
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/pako-jszip.min.js"></script>
@@ -34,6 +34,15 @@ label{display:block;font-size:13px;color:#c6d2eb;margin:17px 0 7px}input{width:1
 const $=id=>document.getElementById(id);
 const form=$('form'),statusBox=$('status'),joinBtn=$('join');
 let joined=null,pending=null,active=false,ticks=0,lastKick=0,lastReport=0,role='waiting',roomId=null;
+let mode='play',lastSample=0;
+const DATA_KEY='erv_training_examples_v1';
+function loadExamples(){try{return JSON.parse(localStorage.getItem(DATA_KEY)||'[]')}catch(_){return []}}
+let examples=loadExamples();
+function saveExample(item){examples.push(item);if(examples.length>12000)examples=examples.slice(-12000);try{localStorage.setItem(DATA_KEY,JSON.stringify(examples))}catch(_){say('Almacenamiento lleno; exportá los datos.')}document.getElementById('samples').textContent=examples.length+' situaciones guardadas'}
+function observe(r,ball,players){const now=Date.now();if(now-lastSample<200||!ball)return;lastSample=now;const ps=players.filter(p=>p&&p.disc).map(p=>({team:teamId(p),pos:point(p.disc)})).filter(p=>p.pos);if(!ps.length)return;saveExample({t:now,kind:'observation',ball,players:ps});if(ticks%90===0)document.getElementById('analysis').textContent='Observando '+ps.length+' jugadores. ERV registra posiciones y movimiento de la pelota sin intervenir.'}
+document.getElementById('samples').textContent=examples.length+' situaciones guardadas';
+document.getElementById('mode').addEventListener('change',e=>{mode=e.target.value;document.getElementById('analysis').textContent=mode==='observe'?'Observación activa: ERV no controla al jugador.':mode==='practice'?'Práctica activa: registra decisiones para revisarlas.':'Modo juego activo.';if(mode==='observe'&&joined)joined.setKeyState(0)});
+document.getElementById('export').addEventListener('click',()=>{const blob=new Blob([JSON.stringify({version:1,examples},null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='erv-training-examples.json';a.click();URL.revokeObjectURL(a.href)});
 function say(s){statusBox.textContent=s}
 function report(patch){const now=Date.now();if(now-lastReport<1800&&patch.status==='connected')return;lastReport=now;fetch('/api/status',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(patch)}).catch(()=>{})}
 function parseId(value){const u=new URL(value);const id=u.searchParams.get('c');if(!id)throw new Error('El enlace no contiene el código ?c=.');return id}
@@ -45,11 +54,13 @@ function keys(x,y,k){return(x<0?4:0)|(x>0?8:0)|(y<0?1:0)|(y>0?2:0)|(k?16:0)}
 function think(r){
 ticks++;
 const me=r.currentPlayer,team=teamId(me);
-if(!me||(team!==1&&team!==2)){role='spectator';r.setKeyState(0);return}
 const ball=point(r.getBall?.(true)||r.getBall?.());
+const players=Array.isArray(r.state?.players)?r.state.players:[];
+if(mode==='observe'){role='observing';observe(r,ball,players);r.setKeyState(0);return}
+if(!me||(team!==1&&team!==2)){role='spectator';r.setKeyState(0);return}
 const mine=point(r.getPlayerDisc?.(r.currentPlayerId,true)||r.getPlayerDisc?.(r.currentPlayerId)||me.disc);
 if(!ball||!mine){r.setKeyState(0);return}
-const players=Array.isArray(r.state?.players)?r.state.players:[],mates=[],opps=[];
+const mates=[],opps=[];
 for(const p of players){if(!p||p.id===r.currentPlayerId||!p.disc)continue;const pos=point(p.disc);if(!pos)continue;const t=teamId(p),item={pos,distBall:dist(pos,ball)};if(t===team)mates.push(item);else if(t===(team===1?2:1))opps.push(item)}
 const mineDist=dist(mine,ball),nearest=mates.reduce((a,b)=>!a||b.distBall<a.distBall?b:a,null),first=!nearest||mineDist<=nearest.distBall+8;
 const attack=team===1?1:-1,goal={x:attack*430,y:0},goalDist=dist(ball,goal);
@@ -63,6 +74,7 @@ if(mineDist<39){kick=true;target=pass&&goalDist>250?pass.pos:goal;role=pass&&goa
 for(const mate of mates){if(dist(target,mate.pos)<34)target={x:target.x,y:Math.max(-185,Math.min(185,target.y+(target.y>=0?-55:55)))}}
 const move=direction(target.x-mine.x,target.y-mine.y),now=Date.now(),doKick=kick&&now-lastKick>350;
 if(doKick)lastKick=now;
+if(mode==='practice'&&ticks%6===0){saveExample({t:now,kind:'decision',team,ball,mine,role,target,action:{x:move.x,y:move.y,kick:doKick}});document.getElementById('analysis').textContent='Práctica: última acción registrada ('+role+'). Los ejemplos se guardan para análisis; todavía no se ajustan automáticamente los parámetros del bot.'}
 r.setKeyState(keys(move.x,move.y,doKick));
 }
 form.addEventListener('submit',async e=>{
@@ -81,7 +93,7 @@ storage:{player_name:name,avatar},
 onConnInfo:info=>{report({connection:typeof info==='string'?info:JSON.stringify(info)})},
 onOpen:r=>{
 joined=r;pending=null;active=true;joinBtn.disabled=false;
-say('Conectado. ERV ya está en la sala. Si aparece como espectador, asignale un equipo.');
+say('Conectado. Elegí un modo en el Centro de entrenamiento.');
 r.onGameTick=()=>{try{think(r);report({status:'connected',roomConnected:true,roomConfigured:true,roomId,botName:name,avatar,ticks,role,error:null})}catch(err){console.error('ERV tick:',err)}};
 r.onGameStart=()=>{role='starting';r.setKeyState(0)};
 r.onGameStop=()=>{role='paused';r.setKeyState(0)};
