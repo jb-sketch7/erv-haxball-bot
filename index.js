@@ -1,6 +1,33 @@
 const express = require("express");
+const { Pool } = require("pg");
 const app = express();
-app.use(express.json({limit:"20kb"}));
+app.use(express.json({limit:"100kb"}));
+const pool = process.env.DATABASE_URL ? new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: { rejectUnauthorized: false },
+  max: 3,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 10000
+}) : null;
+let dbReady = false;
+const rate = new Map();
+async function initDatabase() {
+  if (!pool) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS public.erv_training_events (
+      id BIGSERIAL PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      payload JSONB NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  await pool.query("CREATE INDEX IF NOT EXISTS erv_training_events_session_idx ON public.erv_training_events (session_id, created_at DESC)");
+  await pool.query("CREATE INDEX IF NOT EXISTS erv_training_events_type_idx ON public.erv_training_events (event_type, created_at DESC)");
+  dbReady = true;
+  console.log("ERV training database ready");
+}
+
 const PORT = Number(process.env.PORT || 10000);
 
 let client = { status:"idle", roomConnected:false, roomConfigured:false, roomId:null, botName:"ERV", avatar:"17", ticks:0, role:"disconnected", connection:null, error:null };
@@ -36,9 +63,23 @@ const form=$('form'),statusBox=$('status'),joinBtn=$('join');
 let joined=null,pending=null,active=false,ticks=0,lastKick=0,lastReport=0,role='waiting',roomId=null;
 let mode='play',lastSample=0;
 const DATA_KEY='erv_training_examples_v1';
+const trainingQueue=[];
+const browserSessionId=(window.crypto&&crypto.randomUUID)?crypto.randomUUID():(Date.now()+'-'+Math.random().toString(36).slice(2));
+let uploadedCount=0;
+async function flushTraining(){
+  if(!trainingQueue.length)return;
+  const batch=trainingQueue.splice(0,50);
+  try{
+    const response=await fetch('/api/training/batch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:browserSessionId,events:batch})});
+    if(!response.ok)throw new Error('HTTP '+response.status);
+    const result=await response.json();uploadedCount+=result.saved||0;
+    document.getElementById('analysis').textContent='Entrenamiento sincronizado en Neon: '+uploadedCount+' eventos guardados en la nube.';
+  }catch(error){trainingQueue.unshift(...batch);if(trainingQueue.length>1000)trainingQueue.length=1000;console.warn('ERV cloud training:',error)}
+}
+setInterval(flushTraining,5000);
 function loadExamples(){try{return JSON.parse(localStorage.getItem(DATA_KEY)||'[]')}catch(_){return []}}
 let examples=loadExamples();
-function saveExample(item){examples.push(item);if(examples.length>12000)examples=examples.slice(-12000);try{localStorage.setItem(DATA_KEY,JSON.stringify(examples))}catch(_){say('Almacenamiento lleno; exportá los datos.')}document.getElementById('samples').textContent=examples.length+' situaciones guardadas'}
+function saveExample(item){examples.push(item);trainingQueue.push(item);if(examples.length>12000)examples=examples.slice(-12000);if(trainingQueue.length>1000)trainingQueue.shift();try{localStorage.setItem(DATA_KEY,JSON.stringify(examples))}catch(_){say('Almacenamiento lleno; exportá los datos.')}document.getElementById('samples').textContent=examples.length+' situaciones guardadas · '+uploadedCount+' en la nube'}
 function observe(r,ball,players){const now=Date.now();if(now-lastSample<200||!ball)return;lastSample=now;const ps=players.filter(p=>p&&p.disc).map(p=>({team:teamId(p),pos:point(p.disc)})).filter(p=>p.pos);if(!ps.length)return;saveExample({t:now,kind:'observation',ball,players:ps});if(ticks%90===0)document.getElementById('analysis').textContent='Observando '+ps.length+' jugadores. ERV registra posiciones y movimiento de la pelota sin intervenir.'}
 document.getElementById('samples').textContent=examples.length+' situaciones guardadas';
 document.getElementById('mode').addEventListener('change',e=>{mode=e.target.value;document.getElementById('analysis').textContent=mode==='observe'?'Observación activa: ERV no controla al jugador.':mode==='practice'?'Práctica activa: registra decisiones para revisarlas.':'Modo juego activo.';if(mode==='observe'&&joined)joined.setKeyState(0)});
@@ -116,7 +157,34 @@ window.addEventListener('beforeunload',()=>{try{pending?.cancel?.();joined?.leav
 </script></body></html>`;
 
 app.get("/",(_req,res)=>res.type("html").send(panel));
-app.get("/health",(_req,res)=>res.json({ok:true,bot:"ERV Bot",...client}));
+app.get("/health",(_req,res)=>res.json({ok:true,bot:"ERV Bot",database:dbReady?"connected":(pool?"starting":"not_configured"),...client}));
+app.get("/api/training/stats",async(_req,res)=>{
+  if(!dbReady)return res.status(503).json({ok:false,database:"unavailable"});
+  try{const q=await pool.query("SELECT COUNT(*)::int AS total FROM public.erv_training_events");res.json({ok:true,total:q.rows[0].total})}
+  catch(error){res.status(500).json({ok:false,error:"database_error"})}
+});
+app.post("/api/training/batch",async(req,res)=>{
+  const now=Date.now(),ip=req.ip||"unknown",entry=rate.get(ip)||{start:now,count:0};
+  if(now-entry.start>60000){entry.start=now;entry.count=0}
+  entry.count++;rate.set(ip,entry);
+  if(entry.count>30)return res.status(429).json({ok:false,error:"rate_limited"});
+  if(!dbReady)return res.status(503).json({ok:false,error:"database_unavailable"});
+  const sessionId=String(req.body?.sessionId||"").slice(0,100);
+  const events=Array.isArray(req.body?.events)?req.body.events:[];
+  if(!sessionId||!events.length||events.length>50)return res.status(400).json({ok:false,error:"invalid_batch"});
+  try{
+    const values=[],params=[];
+    for(const event of events){
+      const type=String(event?.kind||"observation").slice(0,40);
+      const payload=JSON.stringify(event);
+      params.push(sessionId,type,payload);
+      const n=params.length;
+      values.push(`(${n-2},${n-1},${n}::jsonb)`);
+    }
+    await pool.query("INSERT INTO public.erv_training_events (session_id,event_type,payload) VALUES "+values.join(","),params);
+    res.json({ok:true,saved:events.length});
+  }catch(error){console.error("Training batch error:",error.message);res.status(500).json({ok:false,error:"save_failed"})}
+});
 app.post("/api/status",(req,res)=>{
 const allowed=["status","roomConnected","roomConfigured","roomId","botName","avatar","ticks","role","connection","error"];
 for(const key of allowed){if(Object.prototype.hasOwnProperty.call(req.body||{},key))client[key]=req.body[key]}
@@ -124,4 +192,7 @@ res.json({ok:true});
 });
 app.post("/api/join",(_req,res)=>res.status(410).json({ok:false,error:"La conexión se inicia desde el navegador. Abrí el panel y tocá Entrar a la sala."}));
 app.post("/api/stop",(_req,res)=>{client={...client,status:"disconnected",roomConnected:false,role:"disconnected",error:null};res.json({ok:true})});
-app.listen(PORT,"0.0.0.0",()=>console.log("ERV Bot browser client listening on "+PORT));
+app.listen(PORT,"0.0.0.0",()=>{
+  console.log("ERV Bot browser client listening on "+PORT);
+  initDatabase().catch(error=>{dbReady=false;console.error("ERV database init failed:",error.message)});
+});
