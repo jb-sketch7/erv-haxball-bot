@@ -104,7 +104,7 @@ app.post("/api/join", async (req, res) => {
 });
 
 app.listen(PORT, "0.0.0.0", () => {
-  console.log(\`ERV Bot panel listening on \${PORT}\`);
+  console.log(`ERV Bot panel listening on ${PORT}`);
 });
 
 function distance(a, b) {
@@ -170,9 +170,9 @@ async function startBot(settings) {
         connecting = false;
         status = "connected";
         lastError = null;
-        console.log(\`Connected to room: \${openedRoom.name || settings.roomId}\`);
-        console.log(\`Player id: \${openedRoom.currentPlayerId}; name: \${settings.name}\`);
-        openedRoom.sendChat(\`\${settings.name} conectado.\`);
+        console.log(`Connected to room: ${openedRoom.name || settings.roomId}`);
+        console.log(`Player id: ${openedRoom.currentPlayerId}; name: ${settings.name}`);
+        openedRoom.sendChat(`${settings.name} conectado.`);
       },
       onClose: (reason) => {
         activeRoom = null;
