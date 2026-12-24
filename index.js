@@ -1,371 +1,114 @@
 const express = require("express");
-const createApi = require("node-haxball");
-
 const app = express();
-app.use(express.json({ limit: "20kb" }));
-
+app.use(express.json({limit:"20kb"}));
 const PORT = Number(process.env.PORT || 10000);
-const AUTH_KEY = process.env.BOT_AUTH_KEY || "";
 
-let status = "idle";
-let room = null;
-let lastError = null;
-let ticks = 0;
-let lastRole = "waiting";
-let activeSettings = null;
-let connecting = false;
-let pendingJoin = null;
-let connectionTimer = null;
-let lastConnInfo = null;
-let lastKickAt = 0;
+let client = { status:"idle", roomConnected:false, roomConfigured:false, roomId:null, botName:"ERV", avatar:"17", ticks:0, role:"disconnected", connection:null, error:null };
 
 const panel = `<!doctype html>
-<html lang="es">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ERV Bot · Panel</title>
 <style>
-*{box-sizing:border-box}body{margin:0;min-height:100vh;background:#0b1020;color:#edf2ff;font-family:Inter,system-ui,Segoe UI,Arial,sans-serif;display:grid;place-items:center;padding:22px}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;background:#0b1020;color:#edf2ff;font-family:Inter,system-ui,Arial;display:grid;place-items:center;padding:22px}
 main{width:min(100%,560px);background:#131b30;border:1px solid #293653;border-radius:18px;padding:26px;box-shadow:0 24px 70px #0006}
-.brand{display:flex;align-items:center;gap:12px;margin-bottom:24px}.logo{width:44px;height:44px;border-radius:12px;background:#eef2ff;color:#111827;display:grid;place-items:center;font-weight:900;font-size:22px}.sub{color:#9eacc9;font-size:13px;margin-top:3px}
-h1{font-size:23px;margin:0}label{display:block;font-size:13px;color:#c6d2eb;margin:17px 0 7px}
-input{width:100%;border:1px solid #354565;background:#0c1428;color:#fff;border-radius:10px;padding:13px 14px;font-size:15px;outline:none}input:focus{border-color:#8aa8ff}
-.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}button{margin-top:22px;width:100%;border:0;border-radius:10px;padding:14px;background:#dce6ff;color:#111827;font-weight:800;font-size:15px;cursor:pointer}button:disabled{opacity:.55;cursor:wait}
-.status{margin-top:18px;padding:13px;border:1px solid #354565;background:#0c1428;border-radius:10px;color:#c6d2eb;font-size:13px;line-height:1.6}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#fbbf24;margin-right:7px}.hint{font-size:12px;color:#91a0bf;margin-top:15px;line-height:1.5}
-</style>
-</head>
-<body><main>
-<div class="brand"><div class="logo">E</div><div><h1>ERV Bot</h1><div class="sub">Panel de conexión · HaxBall</div></div></div>
+.brand{display:flex;align-items:center;gap:12px;margin-bottom:24px}.logo{width:44px;height:44px;border-radius:12px;background:#eef2ff;color:#111827;display:grid;place-items:center;font-weight:900;font-size:22px}
+h1{font-size:23px;margin:0}.sub,.hint{color:#9eacc9;font-size:13px;margin-top:5px;line-height:1.5}
+label{display:block;font-size:13px;color:#c6d2eb;margin:17px 0 7px}input{width:100%;border:1px solid #354565;background:#0c1428;color:#fff;border-radius:10px;padding:13px 14px;font-size:15px;outline:none}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}button{margin-top:22px;width:100%;border:0;border-radius:10px;padding:14px;background:#dce6ff;color:#111827;font-weight:800;font-size:15px;cursor:pointer}button:disabled{opacity:.55}
+#stop{background:#354565;color:white;margin-top:10px}.status{margin-top:18px;padding:13px;border:1px solid #354565;background:#0c1428;border-radius:10px;color:#c6d2eb;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+</style></head><body><main>
+<div class="brand"><div class="logo">E</div><div><h1>ERV Bot</h1><div class="sub">Conexión HaxBall desde tu navegador</div></div></div>
 <form id="form">
-<label for="room">Enlace de la sala HaxBall</label><input id="room" name="room" type="url" placeholder="https://www.haxball.com/play?c=..." required>
-<div class="row">
-<div><label for="name">Nombre del bot</label><input id="name" name="name" maxlength="24" value="ERV" required></div>
-<div><label for="avatar">Avatar</label><input id="avatar" name="avatar" maxlength="4" value="17" placeholder="17" required></div>
-</div>
-<button id="submit" type="submit">Entrar a la sala</button>
+<label for="room">Enlace de la sala HaxBall</label><input id="room" type="url" placeholder="https://www.haxball.com/play?c=..." required>
+<label for="password">Contraseña (si tiene)</label><input id="password" type="password" autocomplete="off">
+<div class="row"><div><label for="name">Nombre</label><input id="name" maxlength="24" value="ERV" required></div><div><label for="avatar">Avatar</label><input id="avatar" maxlength="4" value="17" required></div></div>
+<button id="join" type="submit">Entrar a la sala</button><button id="stop" type="button">Desconectar</button>
 </form>
-<div class="status" id="status"><span class="dot"></span>Esperando configuración.</div>
-<div class="hint">El bot entra como jugador. Dejá esta página abierta para consultar el estado. En el plan gratuito de Render puede pausarse por inactividad.</div>
+<div class="status" id="status">Listo. Usá únicamente salas propias, privadas o con permiso del anfitrión.</div>
+<div class="hint">ERV ahora conecta desde este navegador. Mantené esta pestaña abierta mientras juega. Si la cerrás, el bot se desconecta.</div>
 </main>
+<script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/json5.min.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/pako-jszip.min.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/src/api.js"></script>
 <script>
-const form=document.querySelector('#form'),button=document.querySelector('#submit'),statusBox=document.querySelector('#status');
-async function refresh(){try{const r=await fetch('/health');const s=await r.json();const label=s.status==='connected'?'Conectado a la sala':s.status==='connecting'?'Conectando…':s.status==='error'?'Error de conexión':s.status==='disconnected'?'Desconectado':'Esperando configuración';statusBox.innerHTML='<span class="dot"></span>'+label+(s.botName?' · '+s.botName:'')+(s.error?' · '+s.error:'');}catch(e){statusBox.textContent='No se pudo consultar el estado.'}}
-form.addEventListener('submit',async e=>{e.preventDefault();button.disabled=true;button.textContent='Conectando…';statusBox.textContent='Enviando configuración…';try{const r=await fetch('/api/join',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({room:form.room.value,name:form.name.value,avatar:form.avatar.value})});const data=await r.json();statusBox.textContent=data.message||data.error||'Solicitud enviada.';}catch(e){statusBox.textContent='No se pudo conectar con el servicio.';}finally{button.disabled=false;button.textContent='Entrar a la sala';refresh();}});
-refresh();setInterval(refresh,4000);
+const $=id=>document.getElementById(id);
+const form=$('form'),statusBox=$('status'),joinBtn=$('join');
+let joined=null,pending=null,active=false,ticks=0,lastKick=0,lastReport=0,role='waiting',roomId=null;
+function say(s){statusBox.textContent=s}
+function report(patch){const now=Date.now();if(now-lastReport<1800&&patch.status==='connected')return;lastReport=now;fetch('/api/status',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(patch)}).catch(()=>{})}
+function parseId(value){const u=new URL(value);const id=u.searchParams.get('c');if(!id)throw new Error('El enlace no contiene el código ?c=.');return id}
+function teamId(p){return typeof p?.team==='number'?p.team:(p?.team?.id??0)}
+function point(d){if(!d)return null;for(const q of [d.ext,d]){const p=q?.pos||q;if(!p)continue;const x=Array.isArray(p)?Number(p[0]):Number(p.x),y=Array.isArray(p)?Number(p[1]):Number(p.y);if(Number.isFinite(x)&&Number.isFinite(y))return{x,y}}return null}
+function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
+function direction(dx,dy){const l=Math.hypot(dx,dy);if(l<8)return{x:0,y:0};dx/=l;dy/=l;return{x:dx>.25?1:dx<-.25?-1:0,y:dy>.25?1:dy<-.25?-1:0}}
+function keys(x,y,k){return(x<0?4:0)|(x>0?8:0)|(y<0?1:0)|(y>0?2:0)|(k?16:0)}
+function think(r){
+ticks++;
+const me=r.currentPlayer,team=teamId(me);
+if(!me||(team!==1&&team!==2)){role='spectator';r.setKeyState(0);return}
+const ball=point(r.getBall?.(true)||r.getBall?.());
+const mine=point(r.getPlayerDisc?.(r.currentPlayerId,true)||r.getPlayerDisc?.(r.currentPlayerId)||me.disc);
+if(!ball||!mine){r.setKeyState(0);return}
+const players=Array.isArray(r.state?.players)?r.state.players:[],mates=[],opps=[];
+for(const p of players){if(!p||p.id===r.currentPlayerId||!p.disc)continue;const pos=point(p.disc);if(!pos)continue;const t=teamId(p),item={pos,distBall:dist(pos,ball)};if(t===team)mates.push(item);else if(t===(team===1?2:1))opps.push(item)}
+const mineDist=dist(mine,ball),nearest=mates.reduce((a,b)=>!a||b.distBall<a.distBall?b:a,null),first=!nearest||mineDist<=nearest.distBall+8;
+const attack=team===1?1:-1,goal={x:attack*430,y:0},goalDist=dist(ball,goal);
+let target;
+if(first){target={x:ball.x-attack*10,y:ball.y};role=ball.x*attack< -90?'defender':'pressing'}
+else{const side=mine.y<=ball.y?-1:1;target={x:Math.max(-360,Math.min(360,ball.x+attack*105)),y:Math.max(-170,Math.min(170,ball.y+side*95))};role=goalDist<260?'attacker-support':'midfielder-support'}
+let pass=null;
+if(mineDist<42&&mates.length){pass=mates.filter(m=>(m.pos.x-ball.x)*attack>35).map(m=>({...m,pressure:opps.reduce((v,o)=>Math.min(v,dist(o.pos,m.pos)),Infinity)})).sort((a,b)=>b.pressure-a.pressure)[0]||null}
+let kick=false;
+if(mineDist<39){kick=true;target=pass&&goalDist>250?pass.pos:goal;role=pass&&goalDist>250?'passing':'shooting'}
+for(const mate of mates){if(dist(target,mate.pos)<34)target={x:target.x,y:Math.max(-185,Math.min(185,target.y+(target.y>=0?-55:55)))}}
+const move=direction(target.x-mine.x,target.y-mine.y),now=Date.now(),doKick=kick&&now-lastKick>350;
+if(doKick)lastKick=now;
+r.setKeyState(keys(move.x,move.y,doKick));
+}
+form.addEventListener('submit',async e=>{
+e.preventDefault();if(active||pending)return;
+try{
+if(typeof abcHaxballAPI!=='function')throw new Error('No se cargó la biblioteca HaxBall. Recargá la página.');
+roomId=parseId($('room').value.trim());
+const name=$('name').value.trim()||'ERV',avatar=$('avatar').value.trim()||'17';
+joinBtn.disabled=true;say('Generando identidad y conectando desde el navegador…');
+report({status:'connecting',roomConfigured:true,roomId,botName:name,avatar,ticks:0,role:'connecting',error:null,roomConnected:false});
+const API=abcHaxballAPI(window,{proxy:{WebSocketUrl:'wss://node-haxball.onrender.com/',HttpUrl:'https://node-haxball.onrender.com/rs/'}});
+const generated=await API.Utils.generateAuth();
+const authObj=generated[1];
+pending=API.Room.join({id:roomId,password:$('password').value||undefined,authObj},{
+storage:{player_name:name,avatar},
+onConnInfo:info=>{report({connection:typeof info==='string'?info:JSON.stringify(info)})},
+onOpen:r=>{
+joined=r;pending=null;active=true;joinBtn.disabled=false;
+say('Conectado. ERV ya está en la sala. Si aparece como espectador, asignale un equipo.');
+r.onGameTick=()=>{try{think(r);report({status:'connected',roomConnected:true,roomConfigured:true,roomId,botName:name,avatar,ticks,role,error:null})}catch(err){console.error('ERV tick:',err)}};
+r.onGameStart=()=>{role='starting';r.setKeyState(0)};
+r.onGameStop=()=>{role='paused';r.setKeyState(0)};
+r.onPlayerTeamChange=pid=>{if(pid===r.currentPlayerId&&teamId(r.currentPlayer)===0){role='spectator';r.setKeyState(0)}};
+report({status:'connected',roomConnected:true,roomConfigured:true,roomId,botName:name,avatar,ticks:0,role:'waiting',error:null});
+try{r.sendChat(name+' conectado.')}catch(_){}
+},
+onClose:reason=>{
+const code=reason?.code??reason?.a1??null;
+const msg=code===8?'Código 8: falló la conexión WebRTC con el anfitrión (NAT/firewall o proxy).':code===5?'Contraseña incorrecta.':'Conexión cerrada'+(code!=null?' (código '+code+')':'')+'.';
+joined=null;pending=null;active=false;joinBtn.disabled=false;say('Desconectado · '+msg);
+report({status:'disconnected',roomConnected:false,roomConfigured:true,roomId,botName:name,avatar,ticks,role:'disconnected',error:msg});
+}
+});
+}catch(err){pending=null;active=false;joinBtn.disabled=false;const msg=err?.message||String(err);say('Error: '+msg);report({status:'error',roomConnected:false,roomConfigured:Boolean(roomId),roomId,error:msg,role:'error'})}
+});
+$('stop').addEventListener('click',()=>{try{pending?.cancel?.();joined?.setKeyState?.(0);joined?.leave?.()}catch(_){}pending=null;joined=null;active=false;joinBtn.disabled=false;say('ERV desconectado.');report({status:'disconnected',roomConnected:false,roomConfigured:Boolean(roomId),roomId,error:null,role:'disconnected'})});
+window.addEventListener('beforeunload',()=>{try{pending?.cancel?.();joined?.leave?.()}catch(_){}});
 </script></body></html>`;
 
-app.get("/", (_req, res) => res.type("html").send(panel));
-
-app.get("/health", (_req, res) => {
-  res.json({
-    ok: true,
-    bot: "ERV Bot",
-    status,
-    roomConnected: Boolean(room),
-    roomConfigured: Boolean(activeSettings?.roomId),
-    roomId: activeSettings?.roomId || null,
-    botName: activeSettings?.name || null,
-    avatar: activeSettings?.avatar || null,
-    ticks,
-    role: lastRole,
-    connection: lastConnInfo,
-    error: lastError
-  });
+app.get("/",(_req,res)=>res.type("html").send(panel));
+app.get("/health",(_req,res)=>res.json({ok:true,bot:"ERV Bot",...client}));
+app.post("/api/status",(req,res)=>{
+const allowed=["status","roomConnected","roomConfigured","roomId","botName","avatar","ticks","role","connection","error"];
+for(const key of allowed){if(Object.prototype.hasOwnProperty.call(req.body||{},key))client[key]=req.body[key]}
+res.json({ok:true});
 });
-
-app.post("/api/join", async (req, res) => {
-  const roomInput = String(req.body?.room || "").trim();
-  const name = String(req.body?.name || "ERV").trim().slice(0, 24);
-  const avatar = String(req.body?.avatar || "17").trim().slice(0, 4);
-  const password = String(req.body?.password || "");
-  let roomId = roomInput;
-
-  try {
-    if (/^https?:\/\//i.test(roomInput)) {
-      const parsed = new URL(roomInput);
-      roomId = parsed.searchParams.get("c") || "";
-    }
-    if (!/^[A-Za-z0-9_-]{6,80}$/.test(roomId)) {
-      return res.status(400).json({ error: "El enlace o ID de la sala no es válido." });
-    }
-    if (!name) return res.status(400).json({ error: "Escribí un nombre para el bot." });
-    if (!avatar) return res.status(400).json({ error: "Escribí un avatar." });
-    if (connecting || room) {
-      return res.status(409).json({ error: "El bot ya está conectando o está dentro de una sala. Reiniciá el servicio para cambiar de sala." });
-    }
-    activeSettings = { roomId, name, avatar, password };
-    lastError = null;
-    ticks = 0;
-    startBot(activeSettings).catch((error) => {
-      lastError = error?.message || String(error);
-      status = "error";
-      connecting = false;
-      console.error("ERV startup failed:", lastError);
-    });
-    return res.json({ ok: true, message: "Configuración recibida. ERV está intentando entrar a la sala." });
-  } catch (error) {
-    return res.status(400).json({ error: error?.message || "No se pudo procesar la configuración." });
-  }
-});
-
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(`ERV Bot panel listening on ${PORT}`);
-});
-
-function distance(a, b) {
-  return Math.hypot(a.x - b.x, a.y - b.y);
-}
-
-function pointOf(disc) {
-  if (!disc) return null;
-  const p = disc.pos || disc;
-  if (!Array.isArray(p) || p.length < 2) return null;
-  return { x: Number(p[0]), y: Number(p[1]) };
-}
-
-function directionKeys(dx, dy) {
-  const threshold = 0.22;
-  return {
-    x: dx > threshold ? 1 : dx < -threshold ? -1 : 0,
-    y: dy > threshold ? 1 : dy < -threshold ? -1 : 0
-  };
-}
-
-async function startBot(settings) {
-  connecting = true;
-  status = "connecting";
-  // Reutiliza el mismo proxy de señalización HTTP/WebSocket que usa Vitor Kloy.
-  // En Node, node-haxball recibe la configuración como segundo argumento.
-  const API = createApi(undefined, {
-    proxy: {
-      WebSocketUrl: process.env.HAXBALL_PROXY_WS || "wss://node-haxball.onrender.com/",
-      HttpUrl: process.env.HAXBALL_PROXY_HTTP || "https://node-haxball.onrender.com/rs/"
-    }
-  });
-  const { Room, Utils } = API;
-
-  let authObj;
-  if (AUTH_KEY) authObj = await Utils.authFromKey(AUTH_KEY);
-  else {
-    const generated = await Utils.generateAuth();
-    authObj = generated[1];
-  }
-
-  const callbacks = {
-    storage: { player_name: settings.name, avatar: settings.avatar },
-    onConnInfo: (info) => {
-      lastConnInfo = typeof info === "string" ? info : JSON.stringify(info);
-      console.log("ERV connection info:", lastConnInfo);
-    },
-    onOpen: (openedRoom) => {
-      clearTimeout(connectionTimer);
-      pendingJoin = null;
-      room = openedRoom;
-      connecting = false;
-      status = "connected";
-      lastError = null;
-      console.log("ERV joined room:", openedRoom.name || settings.roomId);
-      console.log("ERV player:", openedRoom.currentPlayerId, settings.name);
-
-      // Client game callbacks belong to the joined room, not RoomConfig.
-      openedRoom.onGameTick = () => {
-        try { think(openedRoom); }
-        catch (error) {
-          lastError = error?.message || String(error);
-          console.error("ERV decision loop error:", lastError);
-        }
-      };
-      openedRoom.onGameStart = () => {
-        lastRole = "starting";
-        openedRoom.setKeyState(0);
-      };
-      openedRoom.onGameStop = () => {
-        lastRole = "paused";
-        openedRoom.setKeyState(0);
-      };
-      openedRoom.onPlayerTeamChange = (playerId, teamId) => {
-        if (playerId === openedRoom.currentPlayerId && teamId === 0) {
-          lastRole = "spectator";
-          openedRoom.setKeyState(0);
-        }
-      };
-      if (openedRoom.gameState) openedRoom.onGameTick();
-      try { openedRoom.sendChat(settings.name + " conectado."); } catch (_) {}
-    },
-    onClose: (reason) => {
-      clearTimeout(connectionTimer);
-      const code = reason?.code ?? reason?.a1 ?? null;
-      let message = reason?.message || "";
-      if (!message) {
-        try { message = reason?.toString?.() || ""; } catch (_) {}
-      }
-      if (code === 8) message = "Código 8: falló la conexión WebRTC con el anfitrión (red/NAT o proxy).";
-      else if (code === 5) message = "Contraseña incorrecta.";
-      else if (!message || message === "[object Object]") {
-        message = code == null ? "Conexión cerrada." : "Conexión cerrada (código " + code + ").";
-      }
-      lastError = message;
-      console.warn("ERV connection closed:", message, "code:", code);
-      room = null;
-      pendingJoin = null;
-      connecting = false;
-      status = "disconnected";
-      lastRole = "disconnected";
-    },
-    onError: (error) => {
-      clearTimeout(connectionTimer);
-      lastError = error?.message || String(error);
-      console.error("ERV connection error:", lastError);
-      connecting = false;
-      status = "error";
-      pendingJoin = null;
-    }
-  };
-
-  connectionTimer = setTimeout(() => {
-    if (connecting) {
-      lastError = "Tiempo agotado: el anfitrión no completó la conexión WebRTC.";
-      status = "error";
-      connecting = false;
-      try { pendingJoin?.cancel?.(); } catch (_) {}
-      console.warn(lastError);
-    }
-  }, 30000);
-
-  pendingJoin = Room.join({
-    id: settings.roomId,
-    password: settings.password || undefined,
-    authObj
-  }, callbacks);
-}
-
-function getTeamId(player) {
-  if (!player) return 0;
-  if (typeof player.team === "number") return player.team;
-  return typeof player.team?.id === "number" ? player.team.id : 0;
-}
-
-function pointOf(disc) {
-  if (!disc) return null;
-  for (const candidate of [disc.ext, disc]) {
-    const p = candidate?.pos || candidate;
-    if (!p) continue;
-    const x = Array.isArray(p) ? Number(p[0]) : Number(p.x);
-    const y = Array.isArray(p) ? Number(p[1]) : Number(p.y);
-    if (Number.isFinite(x) && Number.isFinite(y)) return { x, y };
-  }
-  return null;
-}
-
-function encodeKeyState(dx, dy, kick) {
-  let state = 0;
-  if (dy < 0) state |= 1;
-  if (dy > 0) state |= 2;
-  if (dx < 0) state |= 4;
-  if (dx > 0) state |= 8;
-  if (kick) state |= 16;
-  return state;
-}
-
-function directionKeys(dx, dy) {
-  const length = Math.hypot(dx, dy);
-  if (length < 8) return { x: 0, y: 0 };
-  const nx = dx / length, ny = dy / length;
-  return {
-    x: nx > 0.25 ? 1 : nx < -0.25 ? -1 : 0,
-    y: ny > 0.25 ? 1 : ny < -0.25 ? -1 : 0
-  };
-}
-
-function think(activeRoom) {
-  ticks += 1;
-  const me = activeRoom.currentPlayer;
-  const myTeam = getTeamId(me);
-  if (!me || (myTeam !== 1 && myTeam !== 2)) {
-    lastRole = "spectator";
-    activeRoom.setKeyState(0);
-    return;
-  }
-
-  const ballDisc = activeRoom.getBall?.(true) || activeRoom.getBall?.();
-  const ball = pointOf(ballDisc);
-  const myDisc = activeRoom.getPlayerDisc?.(activeRoom.currentPlayerId, true) ||
-    activeRoom.getPlayerDisc?.(activeRoom.currentPlayerId) || me.disc;
-  const mine = pointOf(myDisc);
-  if (!ball || !mine) {
-    activeRoom.setKeyState(0);
-    lastRole = "waiting";
-    return;
-  }
-
-  const players = Array.isArray(activeRoom.state?.players) ? activeRoom.state.players : [];
-  const teammates = [];
-  const opponents = [];
-  for (const player of players) {
-    if (!player || player.id === activeRoom.currentPlayerId || !player.disc) continue;
-    const pos = pointOf(player.disc);
-    if (!pos) continue;
-    const team = getTeamId(player);
-    const entry = { player, pos, distBall: distance(pos, ball) };
-    if (team === myTeam) teammates.push(entry);
-    else if (team === (myTeam === 1 ? 2 : 1)) opponents.push(entry);
-  }
-
-  const myBallDistance = distance(mine, ball);
-  const nearestMate = teammates.reduce((best, item) =>
-    !best || item.distBall < best.distBall ? item : best, null);
-  const firstToBall = !nearestMate || myBallDistance <= nearestMate.distBall + 8;
-  const attackX = myTeam === 1 ? 1 : -1;
-  const goal = { x: attackX * 430, y: 0 };
-  const goalDistance = distance(ball, goal);
-
-  let target;
-  let role;
-  if (firstToBall) {
-    target = { x: ball.x - attackX * 10, y: ball.y };
-    role = ball.x * attackX < -90 ? "defender" : "pressing";
-  } else {
-    const side = mine.y <= ball.y ? -1 : 1;
-    target = {
-      x: Math.max(-360, Math.min(360, ball.x + attackX * 105)),
-      y: Math.max(-170, Math.min(170, ball.y + side * 95))
-    };
-    role = goalDistance < 260 ? "attacker-support" : "midfielder-support";
-  }
-
-  let passTarget = null;
-  if (myBallDistance < 42 && teammates.length) {
-    passTarget = teammates
-      .filter((mate) => (mate.pos.x - ball.x) * attackX > 35)
-      .map((mate) => ({
-        ...mate,
-        pressure: opponents.reduce((min, opp) =>
-          Math.min(min, distance(opp.pos, mate.pos)), Infinity)
-      }))
-      .sort((a, b) => b.pressure - a.pressure)[0] || null;
-  }
-
-  let kick = false;
-  if (myBallDistance < 39) {
-    kick = true;
-    target = passTarget && goalDistance > 250 ? passTarget.pos : goal;
-    role = passTarget && goalDistance > 250 ? "passing" : "shooting";
-  }
-
-  for (const mate of teammates) {
-    if (distance(target, mate.pos) < 34) {
-      target = {
-        x: target.x,
-        y: Math.max(-185, Math.min(185, target.y + (target.y >= 0 ? -55 : 55)))
-      };
-    }
-  }
-
-  const move = directionKeys(target.x - mine.x, target.y - mine.y);
-  const now = Date.now();
-  const canKick = kick && now - lastKickAt > 350;
-  if (canKick) lastKickAt = now;
-  activeRoom.setKeyState(encodeKeyState(move.x, move.y, canKick));
-  lastRole = role;
-}
+app.post("/api/join",(_req,res)=>res.status(410).json({ok:false,error:"La conexión se inicia desde el navegador. Abrí el panel y tocá Entrar a la sala."}));
+app.post("/api/stop",(_req,res)=>{client={...client,status:"disconnected",roomConnected:false,role:"disconnected",error:null};res.json({ok:true})});
+app.listen(PORT,"0.0.0.0",()=>console.log("ERV Bot browser client listening on "+PORT));
