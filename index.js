@@ -135,7 +135,14 @@ function directionKeys(dx, dy) {
 async function startBot(settings) {
   connecting = true;
   status = "connecting";
-  const API = createApi();
+  // Reutiliza el mismo proxy de señalización HTTP/WebSocket que usa Vitor Kloy.
+  // En Node, node-haxball recibe la configuración como segundo argumento.
+  const API = createApi(undefined, {
+    proxy: {
+      WebSocketUrl: process.env.HAXBALL_PROXY_WS || "wss://node-haxball.onrender.com/",
+      HttpUrl: process.env.HAXBALL_PROXY_HTTP || "https://node-haxball.onrender.com/rs/"
+    }
+  });
   const { Room, Utils } = API;
 
   let authObj;
