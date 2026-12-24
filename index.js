@@ -14,6 +14,10 @@ let ticks = 0;
 let lastRole = "waiting";
 let activeSettings = null;
 let connecting = false;
+let pendingJoin = null;
+let connectionTimer = null;
+let lastConnInfo = null;
+let lastKickAt = 0;
 
 const panel = `<!doctype html>
 <html lang="es">
@@ -65,6 +69,7 @@ app.get("/health", (_req, res) => {
     avatar: activeSettings?.avatar || null,
     ticks,
     role: lastRole,
+    connection: lastConnInfo,
     error: lastError
   });
 });
@@ -73,6 +78,7 @@ app.post("/api/join", async (req, res) => {
   const roomInput = String(req.body?.room || "").trim();
   const name = String(req.body?.name || "ERV").trim().slice(0, 24);
   const avatar = String(req.body?.avatar || "17").trim().slice(0, 4);
+  const password = String(req.body?.password || "");
   let roomId = roomInput;
 
   try {
@@ -88,7 +94,7 @@ app.post("/api/join", async (req, res) => {
     if (connecting || room) {
       return res.status(409).json({ error: "El bot ya está conectando o está dentro de una sala. Reiniciá el servicio para cambiar de sala." });
     }
-    activeSettings = { roomId, name, avatar };
+    activeSettings = { roomId, name, avatar, password };
     lastError = null;
     ticks = 0;
     startBot(activeSettings).catch((error) => {
