@@ -73,6 +73,27 @@ async function startBot() {
   const API = createApi();
   const { Room, Utils } = API;
 
+  let activeRoom = null;
+  const config = Object.create(API.RoomConfig.prototype);
+  API.RoomConfig.call(config, {
+    name: "ERV Bot",
+    version: "0.1.0",
+    author: "ERV Bot",
+    description: "Autonomous team-playing HaxBall client",
+    allowFlags: API.AllowFlags.JoinRoom
+  });
+  config.initialize = function () {};
+  config.finalize = function () {};
+  config.onGameTick = function () {
+    if (!activeRoom) return;
+    try {
+      think(activeRoom, Utils);
+    } catch (error) {
+      lastError = error?.message || String(error);
+      console.error("Decision loop error:", lastError);
+    }
+  };
+
   let authObj;
   if (AUTH_KEY) {
     authObj = await Utils.authFromKey(AUTH_KEY);
@@ -90,7 +111,9 @@ async function startBot() {
         player_name: BOT_NAME,
         avatar: BOT_AVATAR
       },
+      config,
       onOpen: (openedRoom) => {
+        activeRoom = openedRoom;
         room = openedRoom;
         status = "connected";
         lastError = null;
@@ -99,6 +122,7 @@ async function startBot() {
         openedRoom.sendChat("ERV Bot conectado.");
       },
       onClose: (reason) => {
+        activeRoom = null;
         room = null;
         status = "disconnected";
         console.warn("Room connection closed:", reason || "no reason supplied");
@@ -110,20 +134,6 @@ async function startBot() {
     }
   );
 
-  // The API invokes onGameTick at the actual match tick rate.
-  // Keep the decision loop in the room callback rather than a separate timer.
-  const waitForRoom = setInterval(() => {
-    if (!room) return;
-    clearInterval(waitForRoom);
-    room.onGameTick = () => {
-      try {
-        think(room, Utils);
-      } catch (error) {
-        lastError = error?.message || String(error);
-        console.error("Decision loop error:", lastError);
-      }
-    };
-  }, 250);
 }
 
 function think(activeRoom, Utils) {
