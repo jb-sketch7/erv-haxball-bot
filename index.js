@@ -131,26 +131,6 @@ async function startBot(settings) {
   status = "connecting";
   const API = createApi();
   const { Room, Utils } = API;
-  let activeRoom = null;
-
-  const config = Object.create(API.RoomConfig.prototype);
-  API.RoomConfig.call(config, {
-    name: settings.name,
-    version: "0.1.0",
-    author: "ERV Bot",
-    description: "Autonomous team-playing HaxBall client",
-    allowFlags: API.AllowFlags.JoinRoom
-  });
-  config.initialize = function () {};
-  config.finalize = function () {};
-  config.onGameTick = function () {
-    if (!activeRoom) return;
-    try { think(activeRoom, Utils); }
-    catch (error) {
-      lastError = error?.message || String(error);
-      console.error("Decision loop error:", lastError);
-    }
-  };
 
   let authObj;
   if (AUTH_KEY) authObj = await Utils.authFromKey(AUTH_KEY);
@@ -159,54 +139,150 @@ async function startBot(settings) {
     authObj = generated[1];
   }
 
-  Room.join(
-    { id: settings.roomId, authObj },
-    {
-      storage: { player_name: settings.name, avatar: settings.avatar },
-      config,
-      onOpen: (openedRoom) => {
-        activeRoom = openedRoom;
-        room = openedRoom;
-        connecting = false;
-        status = "connected";
-        lastError = null;
-        console.log(`Connected to room: ${openedRoom.name || settings.roomId}`);
-        console.log(`Player id: ${openedRoom.currentPlayerId}; name: ${settings.name}`);
-        openedRoom.sendChat(`${settings.name} conectado.`);
-      },
-      onClose: (reason) => {
-        activeRoom = null;
-        room = null;
-        connecting = false;
-        status = "disconnected";
-        console.warn("Room connection closed:", reason || "no reason supplied");
-      },
-      onError: (error) => {
-        lastError = error?.message || String(error);
-        connecting = false;
-        status = "error";
-        console.error("HaxBall connection error:", lastError);
+  const callbacks = {
+    storage: { player_name: settings.name, avatar: settings.avatar },
+    onConnInfo: (info) => {
+      lastConnInfo = typeof info === "string" ? info : JSON.stringify(info);
+      console.log("ERV connection info:", lastConnInfo);
+    },
+    onOpen: (openedRoom) => {
+      clearTimeout(connectionTimer);
+      pendingJoin = null;
+      room = openedRoom;
+      connecting = false;
+      status = "connected";
+      lastError = null;
+      console.log("ERV joined room:", openedRoom.name || settings.roomId);
+      console.log("ERV player:", openedRoom.currentPlayerId, settings.name);
+
+      // Client game callbacks belong to the joined room, not RoomConfig.
+      openedRoom.onGameTick = () => {
+        try { think(openedRoom); }
+        catch (error) {
+          lastError = error?.message || String(error);
+          console.error("ERV decision loop error:", lastError);
+        }
+      };
+      openedRoom.onGameStart = () => {
+        lastRole = "starting";
+        openedRoom.setKeyState(0);
+      };
+      openedRoom.onGameStop = () => {
+        lastRole = "paused";
+        openedRoom.setKeyState(0);
+      };
+      openedRoom.onPlayerTeamChange = (playerId, teamId) => {
+        if (playerId === openedRoom.currentPlayerId && teamId === 0) {
+          lastRole = "spectator";
+          openedRoom.setKeyState(0);
+        }
+      };
+      if (openedRoom.gameState) openedRoom.onGameTick();
+      try { openedRoom.sendChat(settings.name + " conectado."); } catch (_) {}
+    },
+    onClose: (reason) => {
+      clearTimeout(connectionTimer);
+      const code = reason?.code ?? reason?.a1 ?? null;
+      let message = reason?.message || "";
+      if (!message) {
+        try { message = reason?.toString?.() || ""; } catch (_) {}
       }
+      if (code === 8) message = "Código 8: falló la conexión WebRTC con el anfitrión (red/NAT o proxy).";
+      else if (code === 5) message = "Contraseña incorrecta.";
+      else if (!message || message === "[object Object]") {
+        message = code == null ? "Conexión cerrada." : "Conexión cerrada (código " + code + ").";
+      }
+      lastError = message;
+      console.warn("ERV connection closed:", message, "code:", code);
+      room = null;
+      pendingJoin = null;
+      connecting = false;
+      status = "disconnected";
+      lastRole = "disconnected";
+    },
+    onError: (error) => {
+      clearTimeout(connectionTimer);
+      lastError = error?.message || String(error);
+      console.error("ERV connection error:", lastError);
+      connecting = false;
+      status = "error";
+      pendingJoin = null;
     }
-  );
+  };
+
+  connectionTimer = setTimeout(() => {
+    if (connecting) {
+      lastError = "Tiempo agotado: el anfitrión no completó la conexión WebRTC.";
+      status = "error";
+      connecting = false;
+      try { pendingJoin?.cancel?.(); } catch (_) {}
+      console.warn(lastError);
+    }
+  }, 30000);
+
+  pendingJoin = Room.join({
+    id: settings.roomId,
+    password: settings.password || undefined,
+    authObj
+  }, callbacks);
 }
 
-function think(activeRoom, Utils) {
+function getTeamId(player) {
+  if (!player) return 0;
+  if (typeof player.team === "number") return player.team;
+  return typeof player.team?.id === "number" ? player.team.id : 0;
+}
+
+function pointOf(disc) {
+  if (!disc) return null;
+  for (const candidate of [disc.ext, disc]) {
+    const p = candidate?.pos || candidate;
+    if (!p) continue;
+    const x = Array.isArray(p) ? Number(p[0]) : Number(p.x);
+    const y = Array.isArray(p) ? Number(p[1]) : Number(p.y);
+    if (Number.isFinite(x) && Number.isFinite(y)) return { x, y };
+  }
+  return null;
+}
+
+function encodeKeyState(dx, dy, kick) {
+  let state = 0;
+  if (dy < 0) state |= 1;
+  if (dy > 0) state |= 2;
+  if (dx < 0) state |= 4;
+  if (dx > 0) state |= 8;
+  if (kick) state |= 16;
+  return state;
+}
+
+function directionKeys(dx, dy) {
+  const length = Math.hypot(dx, dy);
+  if (length < 8) return { x: 0, y: 0 };
+  const nx = dx / length, ny = dy / length;
+  return {
+    x: nx > 0.25 ? 1 : nx < -0.25 ? -1 : 0,
+    y: ny > 0.25 ? 1 : ny < -0.25 ? -1 : 0
+  };
+}
+
+function think(activeRoom) {
   ticks += 1;
   const me = activeRoom.currentPlayer;
-  if (!me || (me.team !== 1 && me.team !== 2)) {
+  const myTeam = getTeamId(me);
+  if (!me || (myTeam !== 1 && myTeam !== 2)) {
     lastRole = "spectator";
-    activeRoom.setKeyState(Utils.keyState(0, 0, false));
+    activeRoom.setKeyState(0);
     return;
   }
 
-  const ballDisc = activeRoom.getBall(true) || activeRoom.getBall();
+  const ballDisc = activeRoom.getBall?.(true) || activeRoom.getBall?.();
   const ball = pointOf(ballDisc);
-  const myDisc = activeRoom.getPlayerDisc(activeRoom.currentPlayerId, true) ||
-    activeRoom.getPlayerDisc(activeRoom.currentPlayerId);
+  const myDisc = activeRoom.getPlayerDisc?.(activeRoom.currentPlayerId, true) ||
+    activeRoom.getPlayerDisc?.(activeRoom.currentPlayerId) || me.disc;
   const mine = pointOf(myDisc);
   if (!ball || !mine) {
-    activeRoom.setKeyState(Utils.keyState(0, 0, false));
+    activeRoom.setKeyState(0);
+    lastRole = "waiting";
     return;
   }
 
@@ -215,32 +291,34 @@ function think(activeRoom, Utils) {
   const opponents = [];
   for (const player of players) {
     if (!player || player.id === activeRoom.currentPlayerId || !player.disc) continue;
-    const p = pointOf(player.disc);
-    if (!p) continue;
-    const entry = { player, pos: p, distBall: distance(p, ball) };
-    if (player.team === me.team) teammates.push(entry);
-    else if (player.team === (me.team === 1 ? 2 : 1)) opponents.push(entry);
+    const pos = pointOf(player.disc);
+    if (!pos) continue;
+    const team = getTeamId(player);
+    const entry = { player, pos, distBall: distance(pos, ball) };
+    if (team === myTeam) teammates.push(entry);
+    else if (team === (myTeam === 1 ? 2 : 1)) opponents.push(entry);
   }
 
   const myBallDistance = distance(mine, ball);
-  const nearestMate = teammates.reduce((best, item) => !best || item.distBall < best.distBall ? item : best, null);
-  const isFirstDefender = !nearestMate || myBallDistance <= nearestMate.distBall + 8;
-  const attackX = me.team === 1 ? 1 : -1;
+  const nearestMate = teammates.reduce((best, item) =>
+    !best || item.distBall < best.distBall ? item : best, null);
+  const firstToBall = !nearestMate || myBallDistance <= nearestMate.distBall + 8;
+  const attackX = myTeam === 1 ? 1 : -1;
   const goal = { x: attackX * 430, y: 0 };
   const goalDistance = distance(ball, goal);
+
   let target;
   let role;
-
-  if (isFirstDefender) {
-    target = { x: ball.x - attackX * 8, y: ball.y };
-    role = ball.x * attackX < -90 ? "defender" : "midfielder";
+  if (firstToBall) {
+    target = { x: ball.x - attackX * 10, y: ball.y };
+    role = ball.x * attackX < -90 ? "defender" : "pressing";
   } else {
     const side = mine.y <= ball.y ? -1 : 1;
     target = {
       x: Math.max(-360, Math.min(360, ball.x + attackX * 105)),
       y: Math.max(-170, Math.min(170, ball.y + side * 95))
     };
-    role = goalDistance < 260 ? "striker" : "support";
+    role = goalDistance < 260 ? "attacker-support" : "midfielder-support";
   }
 
   let passTarget = null;
@@ -249,7 +327,8 @@ function think(activeRoom, Utils) {
       .filter((mate) => (mate.pos.x - ball.x) * attackX > 35)
       .map((mate) => ({
         ...mate,
-        pressure: opponents.reduce((min, opp) => Math.min(min, distance(opp.pos, mate.pos)), Infinity)
+        pressure: opponents.reduce((min, opp) =>
+          Math.min(min, distance(opp.pos, mate.pos)), Infinity)
       }))
       .sort((a, b) => b.pressure - a.pressure)[0] || null;
   }
@@ -258,15 +337,22 @@ function think(activeRoom, Utils) {
   if (myBallDistance < 39) {
     kick = true;
     target = passTarget && goalDistance > 250 ? passTarget.pos : goal;
+    role = passTarget && goalDistance > 250 ? "passing" : "shooting";
   }
 
   for (const mate of teammates) {
     if (distance(target, mate.pos) < 34) {
-      target = { x: target.x, y: Math.max(-185, Math.min(185, target.y + (target.y >= 0 ? -55 : 55))) };
+      target = {
+        x: target.x,
+        y: Math.max(-185, Math.min(185, target.y + (target.y >= 0 ? -55 : 55)))
+      };
     }
   }
 
   const move = directionKeys(target.x - mine.x, target.y - mine.y);
-  activeRoom.setKeyState(Utils.keyState(move.x, move.y, kick));
+  const now = Date.now();
+  const canKick = kick && now - lastKickAt > 350;
+  if (canKick) lastKickAt = now;
+  activeRoom.setKeyState(encodeKeyState(move.x, move.y, canKick));
   lastRole = role;
 }
