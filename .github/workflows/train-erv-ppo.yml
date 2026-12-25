@@ -83,6 +83,8 @@ jobs:
           p.write_text(s.replace(old, new, 1))
           print("Configured SharedObs(3 teammates, 3 opponents) and TeamSpiritReward.")
           PY
+          # Replace the PyPI copy installed by WazBot with the patched local HaxballGym package.
+          uv pip install --python .venv/bin/python -e "$RUNNER_TEMP/haxballgym/haxballgym"
 
       - name: Train 3v3 self-play policy
         working-directory: ${{ runner.temp }}/wazbot
