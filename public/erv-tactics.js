@@ -535,16 +535,17 @@
       const keeperOut = Boolean(goalie && goalieGap > 72);
       const soloShotWindow = closeToGoal && nearestOpponentToBall > 78
         && strongShot && (keeperOut || bestShot.keeper > 62 || bestShot.lane > 48);
-      const teammateInFrontOfGoal = bestPass && bestPass.unmarkedRunner
-        && bestPass.forward > 75
-        && Math.abs(bestPass.point.y) < 105
-        && dist(bestPass.point,theirGoal) < 235;
+      const teammateInFrontOfGoal = bestPass
+        && bestPass.forward > 75 && bestPass.open > 48
+        && bestPass.lane > 12 && !bestPass.blocked
+        && Math.abs(bestPass.point.y) < 112
+        && dist(bestPass.point,theirGoal) < 245;
       const keeperPulledOut = Boolean(goalie && (
-        dist(predictPlayer(goalie,0.22),theirGoal) > 88
-        || dist(predictPlayer(goalie,0.22),ballSoon) < 78
+        dist(predictPlayer(goalie,0.22),theirGoal) > 72
+        || dist(predictPlayer(goalie,0.22),ballSoon) < 108
       ));
       const keeperDrawPass = teammateInFrontOfGoal && keeperPulledOut
-        && bestPass.lane > 18 && !bestPass.blocked;
+        && bestPass.lane > 12 && !bestPass.blocked;
       const freeRunner = bestPass && bestPass.unmarkedRunner && bestPass.forward > 65
         && bestPass.lane > 27 && !bestPass.blocked;
       const requestedFree = bestPass && bestPass.requested && bestPass.alone
