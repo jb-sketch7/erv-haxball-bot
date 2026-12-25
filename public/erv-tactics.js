@@ -367,7 +367,7 @@
         flight = clamp(dist(ball, receive) / 540, 0.16, 0.9);
         const forward = (receive.x - ball.x) * attack;
         const length = dist(ball, receive);
-        if (length < 58 || length > 345) continue;
+        if (length < 45 || length > 345) continue;
 
         const directLane = laneSafety(ball, receive, flight, opponents, ballAt);
         const open = closestDistance(opponents, receive, flight);
@@ -525,7 +525,7 @@
       const safePassOut = bestPass && own.length > 1
         && bestPass.lane > 30 && bestPass.open > 62
         && bestPass.forward > 18 && !bestPass.blocked;
-      const closeToGoal = goalDistance < 305;
+      const closeToGoal = goalDistance < 350;
       const strongShot = bestShot && !bestShot.blocked
         && bestShot.lane > 25 && bestShot.score > 70;
       const freeRunner = bestPass && bestPass.unmarkedRunner && bestPass.forward > 65
