@@ -207,17 +207,6 @@
     const isLastDefender = Boolean(lastDefender && lastDefender.id === selfId);
     const dangerZone = ownGoalDepth < (own.length > 1 ? 315 : 225)
       && ownGoalDepth > -40;
-    const guardingNeeded = dangerZone && (theyHaveBall || opponentFirst || opponentShotThreat);
-    const goalCoverDuty = guardingNeeded && isLastDefender;
-    const nonKeeperPressers = own.filter(p => !lastDefender || p.id !== lastDefender.id)
-      .map(p => ({p,eta:estimateArrival(p,ballSoon)}))
-      .sort((a,b) => a.eta-b.eta);
-    const designatedPress = nonKeeperPressers[0]?.p?.id === selfId;
-    const shouldPress = guardingNeeded
-      ? (designatedPress
-        || (goalCoverDuty && dist(mine,ball) <= 42)
-        || (own.length === 1 && !theyHaveBall && dist(mine,ball) < 165))
-      : rank === 0;
     const pressure = closestDistance(opponents, ballSoon, 0.16);
     const movingTowardOwnGoal = dot(ballVelocity, {x:-attack,y:0}) > 34;
     const threatPlayer = owner && owner.team !== team
@@ -232,6 +221,17 @@
     const opponentShotThreat = Boolean(
       theyHaveBall && ownGoalDepth < 310 && openGoalLane && dist(threatPos, ourGoal) < 335
     );
+    const guardingNeeded = dangerZone && (theyHaveBall || opponentFirst || opponentShotThreat);
+    const goalCoverDuty = guardingNeeded && isLastDefender;
+    const nonKeeperPressers = own.filter(p => !lastDefender || p.id !== lastDefender.id)
+      .map(p => ({p,eta:estimateArrival(p,ballSoon)}))
+      .sort((a,b) => a.eta-b.eta);
+    const designatedPress = nonKeeperPressers[0]?.p?.id === selfId;
+    const shouldPress = guardingNeeded
+      ? (designatedPress
+        || (goalCoverDuty && dist(mine,ball) <= 42)
+        || (own.length === 1 && !theyHaveBall && dist(mine,ball) < 165))
+      : rank === 0;
     const laneClear = (a, b, time) => laneSafety(a, b, time || dist(a, b) / 520, opponents, ballAt);
 
     let target = { x: ballSoon.x, y: ballSoon.y };
