@@ -207,16 +207,31 @@
     const isLastDefender = Boolean(lastDefender && lastDefender.id === selfId);
     const dangerZone = ownGoalDepth < (own.length > 1 ? 315 : 225)
       && ownGoalDepth > -40;
-    const guardingNeeded = dangerZone && (theyHaveBall || opponentFirst);
+    const guardingNeeded = dangerZone && (theyHaveBall || opponentFirst || opponentShotThreat);
     const goalCoverDuty = guardingNeeded && isLastDefender;
     const nonKeeperPressers = own.filter(p => !lastDefender || p.id !== lastDefender.id)
       .map(p => ({p,eta:estimateArrival(p,ballSoon)}))
       .sort((a,b) => a.eta-b.eta);
     const designatedPress = nonKeeperPressers[0]?.p?.id === selfId;
     const shouldPress = guardingNeeded
-      ? (designatedPress || (goalCoverDuty && dist(mine,ball) <= 40))
+      ? (designatedPress
+        || (goalCoverDuty && dist(mine,ball) <= 42)
+        || (own.length === 1 && !theyHaveBall && dist(mine,ball) < 165))
       : rank === 0;
     const pressure = closestDistance(opponents, ballSoon, 0.16);
+    const movingTowardOwnGoal = dot(ballVelocity, {x:-attack,y:0}) > 34;
+    const threatPlayer = owner && owner.team !== team
+      ? owner
+      : (opponentEta[0] ? opponentEta[0].player : null);
+    const threatPos = threatPlayer
+      ? predictPlayer(threatPlayer, 0.12)
+      : ballSoon;
+    const threatFlight = clamp(dist(threatPos, ourGoal) / 620, 0.12, 0.62);
+    const threatLane = laneSafety(threatPos, ourGoal, threatFlight, own, ballAt);
+    const openGoalLane = threatLane.minimum > 38;
+    const opponentShotThreat = Boolean(
+      theyHaveBall && ownGoalDepth < 310 && openGoalLane && dist(threatPos, ourGoal) < 335
+    );
     const laneClear = (a, b, time) => laneSafety(a, b, time || dist(a, b) / 520, opponents, ballAt);
 
     let target = { x: ballSoon.x, y: ballSoon.y };
@@ -305,6 +320,39 @@
       return results.sort((a, b) => b.score - a.score);
     }
 
+    function safeClearanceCandidates(origin = ball) {
+      // Do not target the own goal or a player-occupied zone. Exclude the
+      // current carrier and ERV itself from the starting part of the lane.
+      const blockers = [...own, ...opponents].filter(p =>
+        p.id !== selfId && (!owner || p.id !== owner.id)
+      );
+      const results = [];
+      const angles = [-1.30,-1.02,-0.76,-0.48,-0.22,0,0.22,0.48,0.76,1.02,1.30];
+      for (const angle of angles) {
+        const direction = {x:attack*Math.cos(angle),y:Math.sin(angle)};
+        for (const length of [155,205,250]) {
+          const point = {
+            x:clamp(origin.x + direction.x*length,-395,395),
+            y:clamp(origin.y + direction.y*length,-170,170)
+          };
+          const forward = (point.x-origin.x)*attack;
+          const awayFromGoal = dist(point,ourGoal)-dist(origin,ourGoal);
+          if (forward < 28 || awayFromGoal < 36) continue;
+          const travel = clamp(dist(origin,point)/610,0.16,0.58);
+          const lane = laneSafety(origin,point,travel,blockers,ballAt);
+          const room = closestDistance(blockers,point,travel);
+          const score = Math.min(lane.minimum,135)*0.92
+            + Math.min(room,190)*0.88
+            + Math.min(forward,230)*0.34
+            + Math.min(awayFromGoal,240)*0.30
+            - (lane.blocked?82:0)
+            - (room<48?48:0);
+          results.push({point,score,lane:lane.minimum,room,forward,awayFromGoal,blocked:lane.blocked,travel});
+        }
+      }
+      return results.sort((a,b)=>b.score-a.score);
+    }
+
     function shotCandidates() {
       const options = [];
       const goalDistance = dist(ballSoon, theirGoal);
@@ -334,6 +382,13 @@
 
       const goalDistance = dist(ballSoon, theirGoal);
       const ownGoalDistance = dist(ballSoon, ourGoal);
+      const emergencyDanger = ownGoalDepth < 245
+        && (ownGoalDistance < 175 || pressure < 122 || movingTowardOwnGoal || opponentShotThreat);
+      const clearOptions = emergencyDanger ? safeClearanceCandidates(ballSoon) : [];
+      const bestClear = clearOptions[0] || null;
+      const safePassOut = bestPass && own.length > 1
+        && bestPass.lane > 30 && bestPass.open > 62
+        && bestPass.forward > 18 && !bestPass.blocked;
       const closeToGoal = goalDistance < 305;
       const strongShot = bestShot && !bestShot.blocked
         && bestShot.lane > 25 && bestShot.score > 70;
@@ -348,13 +403,27 @@
       const shootNow = closeToGoal && strongShot
         && (!passIsClearlyBetter || goalDistance < 130 || bestShot.score > bestPass.score + 42);
 
-      if (ownGoalDistance < 155) {
-        aimPoint = {
-          x: ballSoon.x + attack * 205,
-          y: clamp(ballSoon.y >= 0 ? -150 : 150, -160, 160)
-        };
-        role = "safe-clearance";
-        reason = "sacar la pelota de la zona de peligro sin apuntar al propio arco";
+      if (ownGoalDistance < 155 || emergencyDanger) {
+        if (safePassOut) {
+          aimPoint = bestPass.point;
+          role = "danger-pass";
+          reason = "salir de la presión con un compañero libre y una línea de pase despejada";
+          prediction.receiver = bestPass.receiverId;
+        } else if (bestClear) {
+          aimPoint = bestClear.point;
+          role = "safe-clearance";
+          reason = "despejar hacia una zona libre, lejos del propio arco y de los jugadores";
+          prediction.clearanceTarget = bestClear.point;
+          prediction.clearanceSpace = Number.isFinite(bestClear.room)?Math.round(bestClear.room):999;
+        } else {
+          aimPoint = {
+            x: clamp(ballSoon.x + attack * 210,-395,395),
+            y: clamp(ballSoon.y >= 0 ? 145 : -145,-170,170)
+          };
+          role = "safe-clearance";
+          reason = "salir de la zona de peligro hacia delante y a banda";
+          prediction.clearanceTarget = aimPoint;
+        }
       } else if (shootNow) {
         aimPoint = bestShot.point;
         role = "shooting";
@@ -430,15 +499,19 @@
       reason = "moverse a un espacio adelantado sin tapar al compañero con la pelota";
       planCount = 7;
     } else if (theyHaveBall || opponentFirst) {
-      if (goalCoverDuty && dist(mine, ball) > 40) {
-        // Keep one player on the goal line/central lane. Only the other defender
-        // is free to press, so the room is not left open behind the ball.
+      if (goalCoverDuty && dist(mine, ball) > 42) {
+        // Keep the last defender goal-side and shade toward the predicted shot lane.
+        const coverY = opponentShotThreat
+          ? lerp(ourGoal,threatPos,0.23).y
+          : ballSoon.y*0.42;
         target = {
-          x: ourGoal.x + attack * (ownGoalDepth < 150 ? 38 : 78),
-          y: clamp(ballSoon.y * 0.48, -44, 44)
+          x: ourGoal.x + attack * (ownGoalDepth < 150 ? 36 : 74),
+          y: clamp(coverY,-48,48)
         };
         role = "goal-cover";
-        reason = "guardar el arco y cerrar el ángulo; el otro defensor puede presionar";
+        reason = opponentShotThreat
+          ? "bloquear el ángulo directo al arco sin abandonar la portería"
+          : "guardar el arco; el defensor asignado sale a presionar";
       } else if (shouldPress) {
         // One designated non-keeper attacks the future ball lane; remaining players protect space.
         const interceptTimes = [0.08, 0.16, 0.24, 0.34, 0.46, 0.6, 0.76];
@@ -453,18 +526,27 @@
         target = bestIntercept ? bestIntercept.point : ballSoon;
         role = "pressing";
         reason = "interceptar el punto futuro, no correr detrás de la posición actual";
-        if (dist(mine, ball) < 36) {
-          const clearTarget = {
-            x: ball.x + attack * 185,
-            y: clamp(ball.y + (ball.y >= 0 ? -90 : 90), -165, 165)
+        if (dist(mine, ball) < 40) {
+          const bestClear = safeClearanceCandidates(ball)[0];
+          const clearTarget = bestClear?.point || {
+            x:clamp(ball.x+attack*205,-395,395),
+            y:clamp(ball.y+(ball.y>=0?-135:135),-170,170)
           };
           aimPoint = clearTarget;
-          const aim = unit(clearTarget.x - ball.x, clearTarget.y - ball.y);
-          const playerToBall = unit(ball.x - mine.x, ball.y - mine.y);
-          if (dot(playerToBall, aim) > 0.63) kick = true;
-          target = { x: ball.x - aim.x * 25, y: ball.y - aim.y * 25 };
+          const aim = unit(clearTarget.x-ball.x,clearTarget.y-ball.y);
+          const playerToBall = unit(ball.x-mine.x,ball.y-mine.y);
+          const distanceToBall = dist(mine,ball);
+          if (distanceToBall <= 38 && dot(playerToBall,aim) > 0.52) {
+            kick = true;
+            target = {x:ball.x+aim.x*78,y:ball.y+aim.y*78};
+          } else {
+            target = {x:ball.x-aim.x*27,y:ball.y-aim.y*27};
+          }
           role = "defensive-clearance";
-          reason = "despejar hacia delante o a banda, sin cuerpear";
+          reason = "ganar la posición y despejar hacia el espacio libre, lejos del arco propio";
+          prediction.clearanceTarget = clearTarget;
+          prediction.clearanceSpace = bestClear && Number.isFinite(bestClear.room)
+            ? Math.round(bestClear.room) : null;
         }
       } else {
         const threats = opponents.map(opponent => {
@@ -516,6 +598,8 @@
     prediction.lookTime = Number(lookTime.toFixed(2));
     prediction.ballTrail = [{t:0,pos:ball}, ...[0.06,0.12,0.18].map(t=>({t,pos:ballAt(t)}))];
     prediction.exactPhysics = ballSamples.length >= 1;
+    prediction.opponentShotThreat = opponentShotThreat;
+    prediction.openGoalLane = openGoalLane;
     prediction.plannedAlternatives = planCount;
     prediction.pressure = Number.isFinite(pressure) ? Math.round(pressure) : null;
     prediction.bestOwnArrival = ownEta[0] ? Number(ownEta[0].eta.toFixed(2)) : null;
