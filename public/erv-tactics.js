@@ -321,7 +321,9 @@
       }
     }
     const selfCanSave = Boolean(ownGoalSaver && ownGoalSaver.player.id === selfId);
-    const guardingNeeded = (dangerZone || ownGoalIncoming)
+    // A lone defender must protect the goal whenever an opponent controls
+    // the ball, not only after the ball enters an arbitrary danger-zone radius.
+    const guardingNeeded = (dangerZone || ownGoalIncoming || own.length === 1)
       && (theyHaveBall || opponentFirst || opponentShotThreat || ownGoalIncoming);
     const goalCoverDuty = guardingNeeded && isLastDefender;
     const nonKeeperPressers = own.filter(p => !lastDefender || p.id !== lastDefender.id)
@@ -849,12 +851,23 @@
     } else if (theyHaveBall || opponentFirst) {
       if (goalCoverDuty && dist(mine, ball) > 42 && !selfCanSave) {
         // Keep the last defender goal-side and shade toward the predicted shot lane.
+        // Shadow the attacker from the goal side. Do not retreat onto the
+        // goal line or stand behind the carrier: occupy the shooting lane
+        // between the carrier and our goal, adjusting laterally to their path.
+        const carrierPoint = owner && owner.team !== team
+          ? predictPlayer(owner, 0.20)
+          : threatPos;
+        const goalSideOffset = clamp(dist(carrierPoint, ourGoal) * 0.24, 48, 104);
+        const coverPoint = {
+          x: carrierPoint.x - attack * goalSideOffset,
+          y: carrierPoint.y * 0.38
+        };
         const coverY = ownGoalIncoming && ownGoalHitPoint
-          ? ownGoalHitPoint.y*0.66
-          : (opponentShotThreat ? lerp(ourGoal,threatPos,0.23).y : ballSoon.y*0.42);
+          ? ownGoalHitPoint.y * 0.72
+          : coverPoint.y;
         target = {
-          x: ourGoal.x + attack * (ownGoalDepth < 150 ? 36 : 74),
-          y:clamp(coverY,-activeBounds.goalHalf+5,activeBounds.goalHalf-5)
+          x: boundX(coverPoint.x, 24),
+          y: boundY(clamp(coverY, -activeBounds.goalHalf - 28, activeBounds.goalHalf + 28), 18)
         };
         role = "goal-cover";
         reason = opponentShotThreat
