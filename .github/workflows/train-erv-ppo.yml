@@ -59,21 +59,25 @@ jobs:
               "obs_builder=SharedObs(k_team=3, k_opp=3, pos_coef='auto')",
               1,
           )
-          old = """        reward_fn=CombinedReward(
-                  (VelocityPlayerToBall(), 1.0),
-                  (VelocityBallToGoal(), 1.0),
-                  (GoalReward(), goal_weight),
-              ),"""
-          new = """        reward_fn=TeamSpiritReward(
-                  CombinedReward(
-                      (VelocityPlayerToBall(), 0.35),
-                      (VelocityBallToGoal(), 0.75),
-                      (GoalReward(), goal_weight),
-                      (DistanceWeightedAlignment(defense=0.55, offense=0.45), 0.35),
-                      (CrowdingPenalty(crowd_dist=90.0), 0.08),
-                  ),
-                  selflessness=0.45,
-              ),"""
+          old = "\\n".join([
+              "        reward_fn=CombinedReward(",
+              "            (VelocityPlayerToBall(), 1.0),",
+              "            (VelocityBallToGoal(), 1.0),",
+              "            (GoalReward(), goal_weight),",
+              "        ),",
+          ])
+          new = "\\n".join([
+              "        reward_fn=TeamSpiritReward(",
+              "            CombinedReward(",
+              "                (VelocityPlayerToBall(), 0.35),",
+              "                (VelocityBallToGoal(), 0.75),",
+              "                (GoalReward(), goal_weight),",
+              "                (DistanceWeightedAlignment(defense=0.55, offense=0.45), 0.35),",
+              "                (CrowdingPenalty(crowd_dist=90.0), 0.08),",
+              "            ),",
+              "            selflessness=0.45,",
+              "        ),",
+          ])
           if old not in s:
               raise SystemExit("Could not find default reward composition")
           p.write_text(s.replace(old, new, 1))
