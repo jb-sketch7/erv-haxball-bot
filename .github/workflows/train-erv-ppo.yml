@@ -122,6 +122,7 @@ jobs:
           uv run --no-sync src/train.py --iters 450 --envs 64 --red 4 --blue 4 --device cpu --save-every 150 --init models/model.pt --out models/curriculum-4v4
           # Keep the final curriculum weights as candidate for multi-format evaluation.
           cp models/curriculum-4v4/model.pt models/model.pt
+          cp models/curriculum-4v4/model.pt models/ckpts/it4500.pt
 
       - name: Select strongest 3v3 checkpoint head-to-head
         working-directory: ${{ runner.temp }}/wazbot
