@@ -246,7 +246,7 @@ function think(r){
    }
   }else if(mode==='learn'&&!decision.owner&&now-lastDribbleAt>1800){lastPossessor=null}
   if(ticks%90===0){
-   document.getElementById('analysis').textContent='Táctica '+(mode==='learn'?'de aprendizaje':'integrada')+' · '+role+' · '+decision.teamSize+' jugadores de tu equipo / '+decision.opponentCount+' rivales. Presión, marcaje, coberturas, pases, regates y protección.';
+   document.getElementById('analysis').textContent='Plan '+role+' · '+(decision.reason||'evaluación de cancha')+' · '+(decision.plannedAlternatives||0)+' alternativas · pelota +0,24s: '+Math.round(decision.prediction?.ballIn025?.x||0)+','+Math.round(decision.prediction?.ballIn025?.y||0)+' · llegada propia/rival: '+(decision.prediction?.bestOwnArrival??'—')+'/'+(decision.prediction?.bestOpponentArrival??'—')+' s · '+decision.teamSize+' aliados / '+decision.opponentCount+' rivales.';
    updateLearningStats();
   }
   return;
