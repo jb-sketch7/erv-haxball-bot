@@ -338,7 +338,9 @@ function think(r){
     &&dist(mine,ball)<52&&window.ERVVitorPlanner;
   if(plannerEligible){
    try{
-    if(!window.__ervVitorCachedAt||now-window.__ervVitorCachedAt>=120){
+    if(!window.__ervVitorCachedAt||now-window.__ervVitorCachedAt>=120
+      ||!window.__ervVitorCachedBall||dist(ball,window.__ervVitorCachedBall)>18
+      ||!window.__ervVitorCachedMine||dist(mine,window.__ervVitorCachedMine)>18){
      window.__ervVitorCachedAction=window.ERVVitorPlanner.decide({
       team,selfId:r.currentPlayerId,mine,ball,
       mineVelocity:velocities.get(r.currentPlayerId)||{x:0,y:0},
@@ -346,6 +348,7 @@ function think(r){
       previousDirection:window.__ervVitorPreviousDirection||{x:0,y:0}
      });
      window.__ervVitorCachedAt=now;
+     window.__ervVitorCachedBall={...ball};window.__ervVitorCachedMine={...mine};
     }
     directAction=window.__ervVitorCachedAction||null;
     if(directAction){
