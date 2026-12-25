@@ -665,17 +665,39 @@
             }
           }
         }
+        let wallSelfPass = null;
+        if (own.length === 1 && frontDefenderDistance < 118) {
+          for (const wall of [-174,174]) {
+            const wallPoint={x:clamp(ballSoon.x+attack*105,-360,360),y:wall};
+            const landing={x:clamp(ballSoon.x+attack*185,-385,385),y:clamp(wall>0?ballSoon.y-62:ballSoon.y+62,-155,155)};
+            const flight=0.34;
+            const lane=laneSafety(ballSoon,wallPoint,0.22,opponents,ballAt);
+            const landingRoom=closestDistance(opponents,landing,flight);
+            const score=Math.min(lane.minimum,120)*0.8+Math.min(landingRoom,170)*0.95
+              +(landing.x-ballSoon.x)*attack*0.22-(lane.blocked?105:0)
+              -(landingRoom<48?85:0);
+            if(!wallSelfPass||score>wallSelfPass.score)wallSelfPass={wallPoint,landing,score,lane,landingRoom};
+          }
+        }
         const oneVsOneEscape = own.length === 1
           && frontDefenderDistance < 92
           && bestSelfPass && bestSelfPass.room > 56 && bestSelfPass.lane > 24;
-        if (bestSelfPass && !bestSelfPass.blocked && bestSelfPass.room > 58
-          && bestSelfPass.lane > 28
+        const directSelfPassGood=bestSelfPass&&!bestSelfPass.blocked
+          && bestSelfPass.room>58&&bestSelfPass.lane>28;
+        if (directSelfPassGood
           && (bestSelfPass.score > bestCarry.score + 8 || oneVsOneEscape)) {
           aimPoint = bestSelfPass.end;
           role = "self-pass";
           reason = "toque corto al espacio libre y carrera para superar al defensor sin perder el control";
           prediction.selfPassTarget = bestSelfPass.end;
           prediction.selfPassSpace = Math.round(bestSelfPass.room);
+        } else if(wallSelfPass&&!wallSelfPass.lane.blocked&&wallSelfPass.landingRoom>72
+          && wallSelfPass.score>bestCarry.score+12) {
+          aimPoint=wallSelfPass.wallPoint;
+          role="wall-self-pass";
+          reason="autopase contra la pared para rodear al defensor y recuperar la pelota";
+          prediction.selfPassTarget=wallSelfPass.landing;
+          prediction.selfPassSpace=Math.round(wallSelfPass.landingRoom);
         } else {
           aimPoint = bestCarry.end;
           role = "dribbling";
