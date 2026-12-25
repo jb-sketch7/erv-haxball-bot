@@ -54,7 +54,7 @@ label{display:block;font-size:13px;color:#c6d2eb;margin:17px 0 7px}input{width:1
 <button id="join" type="submit">Entrar a la sala</button><button id="stop" type="button">Desconectar</button>
 </form>
 <div class="status" id="status">Listo. Usá únicamente salas propias, privadas o con permiso del anfitrión.</div>
-<section class="training"><h2>Centro de entrenamiento</h2><label for="mode">Modo de ERV</label><select id="mode"><option value="play">Jugar · usar conocimientos</option><option value="learn">Aprender jugando · jugar y observar</option></select><div class="metrics" id="samples">Cargando conocimientos...</div><div class="metrics" id="analysis">ERV usará sus conocimientos guardados para decidir.</div><div class="hint">ERV ya incluye tácticas base para todos los formatos: presión coordinada, marcaje, cobertura, anticipación, pase, regate, protección y despeje. Aprender jugando añade experiencias; Jugar pausa los registros y conserva lo aprendido.</div></section><section class="training"><h2>País de ERV</h2><label for="countrySelect">País seleccionado</label><select id="countrySelect"></select><div class="country-current" id="countryCurrent">🇦🇷 Argentina</div><div class="country-note">La bandera elegida se aplica a la identidad del jugador ERV al conectarse. No cambia su IP ni su ubicación física.</div></section><section class="training"><h2>Chat de HaxBall</h2><label for="chatMessage">Mensaje para enviar en la sala</label><input id="chatMessage" maxlength="200" placeholder="Escribí lo que querés que diga ERV..." autocomplete="off"><button id="sendChat" type="button">Enviar al chat</button><div class="hint" id="chatStatus">Conectá ERV a una sala para poder enviar mensajes.</div></section><div class="hint">ERV ahora conecta desde este navegador. Mantené esta pestaña abierta mientras juega. Si la cerrás, el bot se desconecta.</div>
+<section class="training"><h2>Centro de entrenamiento</h2><label for="mode">Modo de ERV</label><select id="mode"><option value="play">Jugar · usar conocimientos</option><option value="learn">Aprender jugando · jugar y observar</option></select><div class="metrics" id="samples">Cargando conocimientos...</div><div class="metrics" id="analysis">ERV usará sus conocimientos guardados para decidir.</div><div class="hint">ERV ya incluye tácticas base para todos los formatos: presión coordinada, marcaje, cobertura, anticipación, pase, regate, protección y despeje. Aprender jugando añade experiencias; Jugar pausa los registros y conserva lo aprendido.</div></section><section class="training"><h2>País de ERV</h2><label for="countrySelect">País seleccionado</label><select id="countrySelect"></select><div class="country-current" id="countryCurrent">🇦🇷 Argentina</div><div class="country-note" id="countryNote">La bandera se envía a HaxBall como código de país de dos letras. Si ERV ya está conectado, desconectalo y volvé a entrar para aplicar el cambio.</div></section><section class="training"><h2>Chat de HaxBall</h2><label for="chatMessage">Mensaje para enviar en la sala</label><input id="chatMessage" maxlength="200" placeholder="Escribí lo que querés que diga ERV..." autocomplete="off"><button id="sendChat" type="button">Enviar al chat</button><div class="hint" id="chatStatus">Conectá ERV a una sala para poder enviar mensajes.</div></section><div class="hint">ERV ahora conecta desde este navegador. Mantené esta pestaña abierta mientras juega. Si la cerrás, el bot se desconecta.</div>
 </main>
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/json5.min.js"></script>
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/pako-jszip.min.js"></script>
@@ -157,61 +157,6 @@ function sampleExactBallPath(r){
  }
 }
 
-const motionMemory={target:null,role:null,at:0,axisX:0,axisY:0};
-function hysteresisAxis(value,last){
- const enter=0.31,leave=0.15,reverse=0.39;
- if(last===1){if(value>leave)return 1;if(value< -reverse)return -1;return 0}
- if(last===-1){if(value< -leave)return -1;if(value>reverse)return 1;return 0}
- if(value>enter)return 1;
- if(value< -enter)return -1;
- return 0;
-}
-function smoothSteer(mine,target,velocity,roleName,now){
- const dt=motionMemory.at?Math.max(0.016,Math.min(0.12,(now-motionMemory.at)/1000)):0.05;
- const jump=motionMemory.target?dist(motionMemory.target,target):Infinity;
- const urgent=/shooting|passing|bank-passing|pressing|intercepting|goal-cover|clearance/.test(roleName);
- const oldDx=motionMemory.target?motionMemory.target.x-mine.x:0;
- const oldDy=motionMemory.target?motionMemory.target.y-mine.y:0;
- const newDx=target.x-mine.x,newDy=target.y-mine.y;
- const oldLen=Math.hypot(oldDx,oldDy),newLen=Math.hypot(newDx,newDy);
- const headingDot=oldLen>1&&newLen>1?(oldDx*newDx+oldDy*newDy)/(oldLen*newLen):1;
- const directionFlip=headingDot<0.35;
- const urgentRoleChange=motionMemory.role!==roleName
-   && /shooting|passing|bank-passing|pressing|intercepting|goal-cover|defensive-clearance/.test(roleName);
- const tau=urgent?0.075:0.14;
- // Smooth small corrections, but react immediately to a new play or a hard turn.
- const alpha=!motionMemory.target||jump>90||directionFlip||urgentRoleChange
-   ?1:1-Math.exp(-dt/tau);
- const smoothed={
-  x:motionMemory.target?motionMemory.target.x+(target.x-motionMemory.target.x)*alpha:target.x,
-  y:motionMemory.target?motionMemory.target.y+(target.y-motionMemory.target.y)*alpha:target.y
- };
- motionMemory.target=smoothed;
- motionMemory.role=roleName;
- motionMemory.at=now;
-
- const dx=smoothed.x-mine.x,dy=smoothed.y-mine.y;
- const distance=Math.hypot(dx,dy);
- const speed=Math.hypot(velocity.x,velocity.y);
- if(distance<15&&speed<24){
-  motionMemory.axisX=0;motionMemory.axisY=0;
-  return{x:0,y:0};
- }
- const n=distance>0.001?{x:dx/distance,y:dy/distance}:{x:0,y:0};
- const desiredSpeed=Math.min(155,Math.sqrt(2*390*Math.max(0,distance-10)));
- const desired={x:n.x*desiredSpeed,y:n.y*desiredSpeed};
- // PD-style steering: accelerate toward the waypoint, counter-steer to brake.
- let fx=desired.x-velocity.x*0.92;
- let fy=desired.y-velocity.y*0.92;
- let magnitude=Math.hypot(fx,fy);
- if(magnitude<13&&distance>22){fx=n.x;fy=n.y;magnitude=1}
- if(magnitude>0){fx/=magnitude;fy/=magnitude}
- const x=hysteresisAxis(fx,motionMemory.axisX);
- const y=hysteresisAxis(fy,motionMemory.axisY);
- motionMemory.axisX=x;motionMemory.axisY=y;
- return{x,y};
-}
-
 function vectorOf(value){
  if(!value)return null;
  const x=Array.isArray(value)?Number(value[0]):Number(value.x),y=Array.isArray(value)?Number(value[1]):Number(value.y);
@@ -271,7 +216,7 @@ function think(r){
    players:tacticalPlayers,goalX:420,ballPredictions:ballForecast,passRequests:[...passRequests.values()].filter(q=>q.until>Date.now())
   });
   role=decision.role;
-  const move=smoothSteer(mine,decision.target,velocities.get(r.currentPlayerId)||{x:0,y:0},decision.role,now);
+  const move=direction(decision.target.x-mine.x,decision.target.y-mine.y);
   const doKick=Boolean(decision.kick&&now-lastKick>300);
   if(doKick)lastKick=now;
   r.setKeyState(keys(move.x,move.y,doKick));
@@ -333,7 +278,7 @@ const generated=await API.Utils.generateAuth();
 const authObj=generated[1];
 let detectedGeo={lat:40,lon:40};
 try{const geo=await API.Utils.getGeo();if(geo)detectedGeo=geo}catch(error){console.warn('ERV geo lookup:',error?.message||error)}
-const playerGeo={lat:Number.isFinite(Number(detectedGeo.lat))?Number(detectedGeo.lat):40,lon:Number.isFinite(Number(detectedGeo.lon))?Number(detectedGeo.lon):40,flag:String(countrySelect.value||'AR').toUpperCase()};
+const playerGeo={lat:Number.isFinite(Number(detectedGeo.lat))?Number(detectedGeo.lat):40,lon:Number.isFinite(Number(detectedGeo.lon))?Number(detectedGeo.lon):40,flag:String(countrySelect.value||'AR').trim().slice(0,2).toLowerCase()};
 pending=API.Room.join({id:roomId,password:$('password').value||undefined,authObj},{
 storage:{player_name:name,avatar,geo:playerGeo},
 onConnInfo:info=>{report({connection:typeof info==='string'?info:JSON.stringify(info)})},
