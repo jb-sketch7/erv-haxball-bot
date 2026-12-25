@@ -338,16 +338,21 @@ function think(r){
     &&dist(mine,ball)<52&&window.ERVVitorPlanner;
   if(plannerEligible){
    try{
-    directAction=window.ERVVitorPlanner.decide({
-     team,selfId:r.currentPlayerId,mine,ball,
-     mineVelocity:velocities.get(r.currentPlayerId)||{x:0,y:0},
-     ballVelocity:ballV,players:tacticalPlayers,fieldBounds:readFieldBounds(r),
-     previousDirection:window.__ervVitorPreviousDirection||{x:0,y:0}
-    });
+    if(!window.__ervVitorCachedAt||now-window.__ervVitorCachedAt>=120){
+     window.__ervVitorCachedAction=window.ERVVitorPlanner.decide({
+      team,selfId:r.currentPlayerId,mine,ball,
+      mineVelocity:velocities.get(r.currentPlayerId)||{x:0,y:0},
+      ballVelocity:ballV,players:tacticalPlayers,fieldBounds:readFieldBounds(r),
+      previousDirection:window.__ervVitorPreviousDirection||{x:0,y:0}
+     });
+     window.__ervVitorCachedAt=now;
+    }
+    directAction=window.__ervVitorCachedAction||null;
     if(directAction){
      window.__ervVitorPreviousDirection={x:directAction.dirX,y:directAction.dirY};
      role='lookahead-'+(directAction.kick?'touch':'dribble');
-     decision.reason='búsqueda de 2 niveles con física aproximada de HaxBall';
+     decision.reason='evaluación de hasta 1.458 secuencias con física aproximada de HaxBall';
+     decision.plannedAlternatives=Math.max(decision.plannedAlternatives||0,directAction.examined||0);
     }
    }catch(error){console.warn('ERV Vitor planner fallback:',error)}
   }
