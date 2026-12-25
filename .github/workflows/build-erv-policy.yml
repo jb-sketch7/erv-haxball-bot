@@ -2,11 +2,6 @@ name: Build ERV neural policy
 
 on:
   workflow_dispatch:
-    inputs:
-      train_iterations:
-        description: "Optional PPO self-play iterations (0 exports the shipped pretrained model)"
-        required: false
-        default: "0"
   push:
     paths:
       - ".github/workflows/build-erv-policy.yml"
@@ -32,30 +27,21 @@ jobs:
           git clone --depth 1 https://github.com/HaxballGym/HaxballGym.git "$RUNNER_TEMP/haxballgym"
           git clone --depth 1 https://github.com/HaxballGym/WazBot.git "$RUNNER_TEMP/wazbot"
 
-      - name: Install WazBot training environment
+      - name: Install WazBot model dependencies
         working-directory: ${{ runner.temp }}/wazbot
         run: |
           uv python install 3.12
           uv sync
 
-      - name: Optional PPO self-play training
-        if: ${{ inputs.train_iterations != '' && inputs.train_iterations != '0' }}
-        working-directory: ${{ runner.temp }}/wazbot
-        env:
-          TRAIN_ITERS: ${{ inputs.train_iterations }}
-        run: |
-          uv run src/train.py --iters "$TRAIN_ITERS" --envs 128 --device cpu --out models
-          uv run src/select.py
-
-      - name: Export policy for ERV browser runtime
+      - name: Export pretrained neural policy for ERV
         working-directory: ${{ runner.temp }}/wazbot
         run: |
           uv run python "$RUNNER_TEMP/haxballgym/headless-bot/export_policy.py" "$RUNNER_TEMP/wazbot/models/model.pt"
           mkdir -p "$GITHUB_WORKSPACE/public"
           cp "$RUNNER_TEMP/haxballgym/headless-bot/policy.json" "$GITHUB_WORKSPACE/public/erv-policy.json"
-          python - <<'PY'
-          import json
-          p=json.load(open("$GITHUB_WORKSPACE/public/erv-policy.json"))
+          POLICY_PATH="$GITHUB_WORKSPACE/public/erv-policy.json" python - <<'PY'
+          import json, os
+          p=json.load(open(os.environ["POLICY_PATH"]))
           print("Exported policy:", p.get("name"), "obs_dim=", p.get("obs_dim"), "goal_x=", p.get("goal_x"))
           PY
 
