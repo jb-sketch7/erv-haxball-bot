@@ -330,12 +330,13 @@
       .map(p => ({p,eta:estimateArrival(p,ballSoon)}))
       .sort((a,b) => a.eta-b.eta);
     const designatedPress = nonKeeperPressers[0]?.p?.id === selfId;
-    const shouldPress = guardingNeeded
-      ? (designatedPress
-        || (goalCoverDuty && dist(mine,ball) <= 42)
-        || (goalCoverDuty && selfCanSave)
-        || (own.length === 1 && !theyHaveBall && dist(mine,ball) < 165))
-      : rank === 0;
+    const shouldPress = own.length === 1 && (theyHaveBall || opponentFirst)
+      ? true
+      : (guardingNeeded
+        ? (designatedPress
+          || (goalCoverDuty && dist(mine,ball) <= 42)
+          || (goalCoverDuty && selfCanSave))
+        : rank === 0);
     const laneClear = (a, b, time) => laneSafety(a, b, time || dist(a, b) / 520, opponents, ballAt);
 
     let target = { x: ballSoon.x, y: ballSoon.y };
@@ -849,7 +850,55 @@
       reason = "moverse a un espacio adelantado sin tapar al compañero con la pelota";
       planCount = 7;
     } else if (theyHaveBall || opponentFirst) {
-      if (goalCoverDuty && dist(mine, ball) > 42 && !selfCanSave) {
+      if (own.length === 1) {
+        // In 1v1 the only defender must actively track the attacker and ball.
+        // Keep a goal-side approach, then increase pressure as the attacker
+        // approaches shooting range or separates the ball from their body.
+        const carrier = owner && owner.team !== team ? owner : threatPlayer;
+        const bodyNow = carrier ? carrier.pos : threatPos;
+        const bodyFuture = carrier ? predictPlayer(carrier, 0.16) : threatPos;
+        const attackerBallGap = dist(bodyNow, ballSoon);
+        const attackerGoalDistance = dist(bodyFuture, ourGoal);
+        const ballGoalDistance = dist(ballSoon, ourGoal);
+        const attackerVelocity = carrier ? safeVelocity(carrier.velocity) : {x:0,y:0};
+        const attackerTowardGoal = dot(attackerVelocity, {x:attack,y:0});
+        const attackerFacingGoal = attackerTowardGoal > 24;
+        const shotRange = attackerGoalDistance < 245 || ballGoalDistance < 225;
+        const immediateThreat = shotRange && (attackerFacingGoal || attackerBallGap < 38);
+        const canReachBall = dist(mine, ballSoon) < 175;
+        const pressureLevel = immediateThreat ? "full"
+          : (canReachBall && (attackerBallGap > 34 || attackerGoalDistance < 330) ? "high" : "contain");
+        const goalSideOffset = pressureLevel === "full" ? 20
+          : (pressureLevel === "high" ? 34 : 62);
+        const bodyGoalSide = {
+          x: bodyFuture.x - attack * goalSideOffset,
+          y: bodyFuture.y * (pressureLevel === "contain" ? 0.42 : 0.22)
+        };
+        const ballChallenge = {
+          x: ballSoon.x - attack * 12,
+          y: ballSoon.y
+        };
+        const blend = pressureLevel === "full" ? 0.82
+          : (pressureLevel === "high" ? 0.58 : 0.28);
+        target = {
+          x: bodyGoalSide.x * (1 - blend) + ballChallenge.x * blend,
+          y: bodyGoalSide.y * (1 - blend) + ballChallenge.y * blend
+        };
+        if (pressureLevel === "full" && dist(mine, ballSoon) < 78) {
+          target = ballChallenge;
+        }
+        role = pressureLevel === "full" ? "1v1-full-press"
+          : (pressureLevel === "high" ? "1v1-pressure" : "1v1-contain");
+        reason = pressureLevel === "full"
+          ? "1v1: presión máxima al atacante y al balón ante amenaza inmediata de remate"
+          : (pressureLevel === "high"
+            ? "1v1: seguir el cuerpo y cerrar el balón sin regalar el lado del arco"
+            : "1v1: temporizar, acompañar el cuerpo y proteger el camino al arco");
+        prediction.pressureLevel = pressureLevel;
+        prediction.attackerBallGap = Math.round(attackerBallGap);
+        prediction.attackerGoalDistance = Math.round(attackerGoalDistance);
+        prediction.attackerFacingGoal = attackerFacingGoal;
+      } else if (goalCoverDuty && dist(mine, ball) > 42 && !selfCanSave) {
         // Keep the last defender goal-side and shade toward the predicted shot lane.
         // Shadow the attacker from the goal side. Do not retreat onto the
         // goal line or stand behind the carrier: occupy the shooting lane
