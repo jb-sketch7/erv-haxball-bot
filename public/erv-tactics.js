@@ -861,43 +861,59 @@
         const attackerGoalDistance = dist(bodyFuture, ourGoal);
         const ballGoalDistance = dist(ballSoon, ourGoal);
         const attackerVelocity = carrier ? safeVelocity(carrier.velocity) : {x:0,y:0};
-        const attackerTowardGoal = dot(attackerVelocity, {x:attack,y:0});
+        const attackerTowardGoal = dot(attackerVelocity, {x:-attack,y:0});
         const attackerFacingGoal = attackerTowardGoal > 24;
-        const shotRange = attackerGoalDistance < 245 || ballGoalDistance < 225;
-        const immediateThreat = shotRange && (attackerFacingGoal || attackerBallGap < 38);
-        const canReachBall = dist(mine, ballSoon) < 175;
+        const shotRange = attackerGoalDistance < 270 || ballGoalDistance < 245;
+        const immediateThreat = shotRange && (attackerFacingGoal || attackerBallGap < 42);
+        const myBallDistance = dist(mine, ballSoon);
+        const ballLoose = attackerBallGap > 38;
+        const canWinBall = myBallDistance < 112 && (ballLoose || attackerBallGap > 30);
         const pressureLevel = immediateThreat ? "full"
-          : (canReachBall && (attackerBallGap > 34 || attackerGoalDistance < 330) ? "high" : "contain");
-        const goalSideOffset = pressureLevel === "full" ? 20
-          : (pressureLevel === "high" ? 34 : 62);
+          : (canWinBall && attackerGoalDistance > 185 ? "high" : "contain");
+
+        // Permanent 1v1 goal-side rule: ERV first occupies the direct lane
+        // between the carrier and the centre of its own goal. It never dives
+        // past the carrier just because the ball is nearby.
+        const linePoint = lerp(ourGoal, bodyFuture, 0.60);
+        const goalSideOffset = clamp(attackerGoalDistance * 0.34, 42, 105);
         const bodyGoalSide = {
           x: bodyFuture.x - attack * goalSideOffset,
-          y: bodyFuture.y * (pressureLevel === "contain" ? 0.42 : 0.22)
+          y: clamp(linePoint.y * 0.72 + bodyFuture.y * 0.12,
+            -activeBounds.goalHalf - 36, activeBounds.goalHalf + 36)
         };
         const ballChallenge = {
-          x: ballSoon.x - attack * 12,
-          y: ballSoon.y
+          x: ballSoon.x - attack * 24,
+          y: ballSoon.y * 0.82
         };
-        const blend = pressureLevel === "full" ? 0.82
-          : (pressureLevel === "high" ? 0.58 : 0.28);
+        // Challenge only when the ball is genuinely separable and ERV can
+        // arrive first; otherwise stay compact on the shot lane.
+        const blend = canWinBall ? (immediateThreat ? 0.20 : 0.42)
+          : (pressureLevel === "high" ? 0.22 : 0.10);
         target = {
           x: bodyGoalSide.x * (1 - blend) + ballChallenge.x * blend,
           y: bodyGoalSide.y * (1 - blend) + ballChallenge.y * blend
         };
-        if (pressureLevel === "full" && dist(mine, ballSoon) < 78) {
-          target = ballChallenge;
+        const carrierGoalSideLimit = bodyFuture.x - attack * 22;
+        if ((target.x - carrierGoalSideLimit) * attack > 0) {
+          target.x = carrierGoalSideLimit;
         }
-        role = pressureLevel === "full" ? "1v1-full-press"
-          : (pressureLevel === "high" ? "1v1-pressure" : "1v1-contain");
-        reason = pressureLevel === "full"
-          ? "1v1: presión máxima al atacante y al balón ante amenaza inmediata de remate"
-          : (pressureLevel === "high"
-            ? "1v1: seguir el cuerpo y cerrar el balón sin regalar el lado del arco"
-            : "1v1: temporizar, acompañar el cuerpo y proteger el camino al arco");
+        target.x = boundX(target.x, 24);
+        target.y = boundY(target.y, 18);
+
+        role = canWinBall ? "1v1-controlled-press"
+          : (pressureLevel === "full" ? "1v1-shot-lane" : "1v1-goal-cover");
+        reason = canWinBall
+          ? "1v1: disputar la pelota solo si puede llegar primero, manteniendo el lado del arco"
+          : (immediateThreat
+            ? "1v1: cerrar primero la línea de remate; no abandonar el arco por perseguir la pelota"
+            : "1v1: acompañar el cuerpo del rival desde el lado del arco y cerrar el ángulo");
         prediction.pressureLevel = pressureLevel;
         prediction.attackerBallGap = Math.round(attackerBallGap);
         prediction.attackerGoalDistance = Math.round(attackerGoalDistance);
         prediction.attackerFacingGoal = attackerFacingGoal;
+        prediction.goalSidePoint = bodyGoalSide;
+        prediction.ballLoose = ballLoose;
+        prediction.canWinBall = canWinBall;
       } else if (goalCoverDuty && dist(mine, ball) > 42 && !selfCanSave) {
         // Keep the last defender goal-side and shade toward the predicted shot lane.
         // Shadow the attacker from the goal side. Do not retreat onto the
