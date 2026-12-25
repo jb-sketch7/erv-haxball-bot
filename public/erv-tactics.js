@@ -20,6 +20,17 @@
   const PLAYER_DAMPING = 0.96;
   const PLAYER_MAX_SPEED = PLAYER_ACCEL * PLAYER_DAMPING / (1 - PLAYER_DAMPING);
   const TICKS_PER_SECOND = 60;
+  let activeBounds = { halfX: 420, halfY: 187, goalHalf: 43 };
+  const boundX = (v, margin = 10) => clamp(v, -activeBounds.halfX + margin, activeBounds.halfX - margin);
+  const boundY = (v, margin = 10) => clamp(v, -activeBounds.halfY + margin, activeBounds.halfY - margin);
+  function normalizeBounds(raw) {
+    if (!raw || !Number.isFinite(raw.halfX) || !Number.isFinite(raw.halfY)) return { halfX: 420, halfY: 187, goalHalf: 43 };
+    return {
+      halfX: clamp(Math.abs(raw.halfX), 150, 1400),
+      halfY: clamp(Math.abs(raw.halfY), 75, 700),
+      goalHalf: clamp(Number(raw.goalHalf) || 43, 18, 120)
+    };
+  }
 
   function playerDistanceCovered(ticks, initialSpeed = 0) {
     const n = Math.max(0, ticks);
@@ -36,8 +47,8 @@
     const direction = unit(v.x, v.y);
     const travel = playerDistanceCovered(seconds * TICKS_PER_SECOND, speedPerTick);
     return {
-      x: clamp(player.pos.x + direction.x * travel, -415, 415),
-      y: clamp(player.pos.y + direction.y * travel, -184, 184)
+      x: boundX(player.pos.x + direction.x * travel, 5),
+      y: boundY(player.pos.y + direction.y * travel, 5)
     };
   }
 
@@ -57,13 +68,13 @@
       for (let i = 0; i < steps; i++) {
         p.x += v.x * dt; p.y += v.y * dt;
         v.x *= Math.exp(-0.62 * dt); v.y *= Math.exp(-0.62 * dt);
-        if (p.y > 187) { p.y = 187 - (p.y - 187); v.y = -Math.abs(v.y) * 0.78; }
-        if (p.y < -187) { p.y = -187 + (-187 - p.y); v.y = Math.abs(v.y) * 0.78; }
-        if (p.x > 418 && Math.abs(p.y) > 43) { p.x = 418 - (p.x - 418); v.x = -Math.abs(v.x) * 0.78; }
-        if (p.x < -418 && Math.abs(p.y) > 43) { p.x = -418 + (-418 - p.x); v.x = Math.abs(v.x) * 0.78; }
+        if (p.y > activeBounds.halfY) { p.y = activeBounds.halfY - (p.y - activeBounds.halfY); v.y = -Math.abs(v.y) * 0.78; }
+        if (p.y < -activeBounds.halfY) { p.y = -activeBounds.halfY + (-activeBounds.halfY - p.y); v.y = Math.abs(v.y) * 0.78; }
+        if (p.x > activeBounds.halfX && Math.abs(p.y) > activeBounds.goalHalf) { p.x = activeBounds.halfX - (p.x - activeBounds.halfX); v.x = -Math.abs(v.x) * 0.78; }
+        if (p.x < -activeBounds.halfX && Math.abs(p.y) > activeBounds.goalHalf) { p.x = -activeBounds.halfX + (-activeBounds.halfX - p.x); v.x = Math.abs(v.x) * 0.78; }
         // Goalpost discs (ball radius + post radius) produce diagonal rebounds.
-        for (const gx of [-418,418]) {
-          for (const gy of [-43,43]) {
+        for (const gx of [-activeBounds.halfX,activeBounds.halfX]) {
+          for (const gy of [-activeBounds.goalHalf,activeBounds.goalHalf]) {
             const dx=p.x-gx,dy=p.y-gy,d=Math.hypot(dx,dy);
             if(d>0&&d<18){
               const nx=dx/d,ny=dy/d;
@@ -73,7 +84,7 @@
             }
           }
         }
-        p.x = clamp(p.x, -420, 420); p.y = clamp(p.y, -190, 190);
+        p.x = clamp(p.x, -activeBounds.halfX, activeBounds.halfX); p.y = clamp(p.y, -activeBounds.halfY, activeBounds.halfY);
       }
       return p;
     }
@@ -171,7 +182,7 @@
   }
 
   function decide(input) {
-    const team = input.team;
+    activeBounds = normalizeBounds(input.fieldBounds);\n    const team = input.team;
     const selfId = input.selfId;
     const mine = input.mine;
     const ball = input.ball;
@@ -272,7 +283,7 @@
       const point = ballAt(time);
       const beforeDepth = (previousPathPoint.x-ourGoal.x)*attack;
       const afterDepth = (point.x-ourGoal.x)*attack;
-      if (beforeDepth > 0 && afterDepth <= 0 && Math.abs(point.y) < 44) {
+      if (beforeDepth > 0 && afterDepth <= 0 && Math.abs(point.y) < activeBounds.goalHalf + 1) {
         const fraction = beforeDepth / Math.max(0.001,beforeDepth-afterDepth);
         ownGoalHitTime = previousPathTime+(time-previousPathTime)*fraction;
         ownGoalHitPoint = lerp(previousPathPoint,point,fraction);
@@ -281,7 +292,7 @@
       previousPathPoint = point;
       previousPathTime = time;
     }
-    if (ownGoalDepth <= 0 && Math.abs(ballSoon.y) < 44) {
+    if (ownGoalDepth <= 0 && Math.abs(ballSoon.y) < activeBounds.goalHalf + 1) {
       ownGoalHitTime = 0.08;
       ownGoalHitPoint = ballSoon;
     }
@@ -341,8 +352,8 @@
       const lanes = [-1, 1, 0, -0.55, 0.55, -1.35, 1.35];
       let best = null;
       for (const lane of lanes) {
-        const x = clamp(ballSoon.x + attack * (95 + supportRank * 18), -350, 350);
-        const y = clamp(ballSoon.y + lane * (62 + (supportRank % 2) * 25), -158, 158);
+        const x = boundX(ballSoon.x + attack * (95 + supportRank * 18), 70);
+        const y = boundY(ballSoon.y + lane * (62 + (supportRank % 2) * 25), 28);
         const spot = { x, y };
         const opponentSpace = closestDistance(opponents, spot, 0.28);
         const teammateSpace = own.filter(p => p.id !== selfId).reduce((m, p) =>
@@ -354,7 +365,7 @@
           + Math.min(forward, 175) * 0.5 - crowdPenalty;
         if (!best || score > best.score) best = { spot, score };
       }
-      return best ? best.spot : { x: ballSoon.x + attack * 110, y: clamp(ballSoon.y + 70, -155, 155) };
+      return best ? best.spot : { x: boundX(ballSoon.x + attack * 110, 55), y: boundY(ballSoon.y + 70, 25) };
     }
 
     function passCandidates() {
@@ -391,7 +402,7 @@
 
         // A bank pass off the upper/lower wall is considered when the direct
         // lane is blocked or distinctly worse. This is a 2D wall-bounce pass.
-        for (const wall of [-176, 176]) {
+        for (const wall of [-activeBounds.halfY + 11, activeBounds.halfY - 11]) {
           const mirrored = { x: receive.x, y: 2 * wall - receive.y };
           const bankFlight = clamp(dist(ball, mirrored) / 540, 0.22, 1.05);
           const bankLane = laneSafety(ball, mirrored, bankFlight, opponents, ballAt, wall);
@@ -422,8 +433,8 @@
         const direction = {x:attack*Math.cos(angle),y:Math.sin(angle)};
         for (const length of [155,205,250]) {
           const point = {
-            x:clamp(origin.x + direction.x*length,-395,395),
-            y:clamp(origin.y + direction.y*length,-170,170)
+            x:boundX(origin.x + direction.x*length,25),
+            y:boundY(origin.y + direction.y*length,17)
           };
           const forward = (point.x-origin.x)*attack;
           const awayFromGoal = dist(point,ourGoal)-dist(origin,ourGoal);
@@ -473,8 +484,8 @@
         if (dist(mine,ball) < 39) {
           const clear = safeClearanceCandidates(ball)[0];
           const clearPoint = clear?.point || {
-            x:clamp(ball.x+attack*210,-395,395),
-            y:clamp(ball.y+(ball.y>=0?-140:140),-170,170)
+            x:boundX(ball.x+attack*210,25),
+            y:boundY(ball.y+(ball.y>=0?-140:140),17)
           };
           aimPoint = clearPoint;
           const aim = unit(clearPoint.x-ball.x,clearPoint.y-ball.y);
@@ -491,13 +502,13 @@
       } else if (goalCoverDuty || isLastDefender) {
         target = {
           x:ourGoal.x + attack*32,
-          y:clamp((ownGoalHitPoint||ballSoon).y*0.82,-48,48)
+          y:clamp((ownGoalHitPoint||ballSoon).y*0.82,-activeBounds.goalHalf+5,activeBounds.goalHalf-5)
         };
         role = "goal-cover";
         reason = "cerrar el arco porque la trayectoria no da tiempo para disputar la pelota";
         prediction.ownGoalUnsaveable = true;
       } else if (ownGoalSaver && ownGoalSaver.player) {
-        target = {x:ballSoon.x+attack*65,y:clamp(ballSoon.y,-155,155)};
+        target = {x:ballSoon.x+attack*65,y:boundY(ballSoon.y,25)};
         role = "supporting-save";
         reason = "dejar libre la línea del defensor que llega a salvar y cubrir el pase de rebote";
       } else {
@@ -581,8 +592,8 @@
           prediction.clearanceSpace = Number.isFinite(bestClear.room)?Math.round(bestClear.room):999;
         } else {
           aimPoint = {
-            x: clamp(ballSoon.x + attack * 210,-395,395),
-            y: clamp(ballSoon.y >= 0 ? 145 : -145,-170,170)
+            x:boundX(ballSoon.x + attack * 210,25),
+            y:boundY(ballSoon.y >= 0 ? 145 : -145,17)
           };
           role = "safe-clearance";
           reason = "salir de la zona de peligro hacia delante y a banda";
@@ -608,13 +619,13 @@
         for (const angle of [-1.28,-0.96,-0.68,-0.42,-0.2,0,0.2,0.42,0.68,0.96,1.28]) {
           const d = {x:attack*Math.cos(angle),y:Math.sin(angle)};
           const end = {
-            x: clamp(ballSoon.x + d.x * 118, -395, 395),
-            y: clamp(ballSoon.y + d.y * 118, -170, 170)
+            x:boundX(ballSoon.x + d.x * 118,25),
+            y:boundY(ballSoon.y + d.y * 118,17)
           };
           const lane = laneSafety(ballSoon, end, 0.34, opponents, ballAt);
           const space = closestDistance(opponents, end, 0.42);
           const nextSpace = closestDistance(opponents, {
-            x:clamp(end.x+d.x*52,-400,400),y:clamp(end.y+d.y*52,-175,175)
+            x:boundX(end.x+d.x*52,20),y:boundY(end.y+d.y*52,15)
           },0.58);
           const forward = (end.x - ballSoon.x) * attack;
           const cutAway = opponents.reduce((best,o)=>{
@@ -642,8 +653,8 @@
             const direction = {x:attack*Math.cos(angle),y:Math.sin(angle)};
             for (const length of [72,98,128]) {
               const end = {
-                x:clamp(ballSoon.x+direction.x*length,-395,395),
-                y:clamp(ballSoon.y+direction.y*length,-170,170)
+                x:boundX(ballSoon.x+direction.x*length,25),
+                y:boundY(ballSoon.y+direction.y*length,17)
               };
               const forward = (end.x-ballSoon.x)*attack;
               if (forward < 24) continue;
@@ -668,8 +679,8 @@
         let wallSelfPass = null;
         if (own.length === 1 && frontDefenderDistance < 118) {
           for (const wall of [-174,174]) {
-            const wallPoint={x:clamp(ballSoon.x+attack*105,-360,360),y:wall};
-            const landing={x:clamp(ballSoon.x+attack*185,-385,385),y:clamp(wall>0?ballSoon.y-62:ballSoon.y+62,-155,155)};
+            const wallPoint={x:boundX(ballSoon.x+attack*105,60),y:wall};
+            const landing={x:boundX(ballSoon.x+attack*185,35),y:boundY(wall>0?ballSoon.y-62:ballSoon.y+62,25)};
             const flight=0.34;
             const lane=laneSafety(ballSoon,wallPoint,0.22,opponents,ballAt);
             const landingRoom=closestDistance(opponents,landing,flight);
@@ -744,7 +755,7 @@
           : (opponentShotThreat ? lerp(ourGoal,threatPos,0.23).y : ballSoon.y*0.42);
         target = {
           x: ourGoal.x + attack * (ownGoalDepth < 150 ? 36 : 74),
-          y: clamp(coverY,-48,48)
+          y:clamp(coverY,-activeBounds.goalHalf+5,activeBounds.goalHalf-5)
         };
         role = "goal-cover";
         reason = opponentShotThreat
@@ -767,8 +778,8 @@
         if (dist(mine, ball) < 40) {
           const bestClear = safeClearanceCandidates(ball)[0];
           const clearTarget = bestClear?.point || {
-            x:clamp(ball.x+attack*205,-395,395),
-            y:clamp(ball.y+(ball.y>=0?-135:135),-170,170)
+            x:boundX(ball.x+attack*205,25),
+            y:boundY(ball.y+(ball.y>=0?-135:135),17)
           };
           aimPoint = clearTarget;
           const aim = unit(clearTarget.x-ball.x,clearTarget.y-ball.y);
@@ -808,13 +819,13 @@
         const canPressSafely = carrier && carrierDistance < 118
           && (!isLastDefender || carrierDistance < 62 || laneThreat.minimum < 28);
         if(canPressSafely){
-          target={x:carrierFuture.x-attack*24,y:clamp(carrierFuture.y,-155,155)};
+          target={x:carrierFuture.x-attack*24,y:boundY(carrierFuture.y,25)};
           role="pressing";
           reason="presionar al poseedor cuando la distancia permite recuperar sin regalar el arco";
         }else{
           target={
-            x:clamp(goalSidePoint.x,-385,385),
-            y:clamp(goalSidePoint.y,-155,155)
+            x:boundX(goalSidePoint.x,35),
+            y:boundY(goalSidePoint.y,25)
           };
           role="covering-lane";
           reason="perdió la pelota: recuperar posición entre el rival y el arco y cerrar su avance";
@@ -835,8 +846,8 @@
     }
 
     target = {
-      x: clamp(target.x, -410, 410),
-      y: clamp(target.y, -180, 180)
+      x: boundX(target.x, 10),
+      y: boundY(target.y, 10)
     };
 
     const lookTime = clamp(ownEta[0] ? ownEta[0].eta : 0.24, 0.08, 0.6);
