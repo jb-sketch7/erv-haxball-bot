@@ -261,7 +261,34 @@
     const opponentShotThreat = Boolean(
       theyHaveBall && ownGoalDepth < 310 && openGoalLane && dist(threatPos, ourGoal) < 335
     );
-    const guardingNeeded = dangerZone && (theyHaveBall || opponentFirst || opponentShotThreat);
+    // Check whether the simulated ball path crosses our goal mouth before it slows.
+    const goalCheckTimes = [0.08,0.18,0.3,0.45,0.62,0.82,1.05,1.35,1.7,2.0];
+    let ownGoalHitTime = Infinity;
+    let ownGoalHitPoint = null;
+    let previousPathPoint = ball;
+    let previousPathTime = 0;
+    for (const time of goalCheckTimes) {
+      const point = ballAt(time);
+      const beforeDepth = (previousPathPoint.x-ourGoal.x)*attack;
+      const afterDepth = (point.x-ourGoal.x)*attack;
+      if (beforeDepth > 0 && afterDepth <= 0 && Math.abs(point.y) < 44) {
+        const fraction = beforeDepth / Math.max(0.001,beforeDepth-afterDepth);
+        ownGoalHitTime = previousPathTime+(time-previousPathTime)*fraction;
+        ownGoalHitPoint = lerp(previousPathPoint,point,fraction);
+        break;
+      }
+      previousPathPoint = point;
+      previousPathTime = time;
+    }
+    if (ownGoalDepth <= 0 && Math.abs(ballSoon.y) < 44) {
+      ownGoalHitTime = 0.08;
+      ownGoalHitPoint = ballSoon;
+    }
+    const ownGoalIncoming = Number.isFinite(ownGoalHitTime);
+    const selfCanSave = ownGoalIncoming && ownEta[0]?.player.id === selfId
+      && ownEta[0].eta + 0.04 < ownGoalHitTime;
+    const guardingNeeded = (dangerZone || ownGoalIncoming)
+      && (theyHaveBall || opponentFirst || opponentShotThreat || ownGoalIncoming);
     const goalCoverDuty = guardingNeeded && isLastDefender;
     const nonKeeperPressers = own.filter(p => !lastDefender || p.id !== lastDefender.id)
       .map(p => ({p,eta:estimateArrival(p,ballSoon)}))
@@ -270,6 +297,7 @@
     const shouldPress = guardingNeeded
       ? (designatedPress
         || (goalCoverDuty && dist(mine,ball) <= 42)
+        || (goalCoverDuty && selfCanSave)
         || (own.length === 1 && !theyHaveBall && dist(mine,ball) < 165))
       : rank === 0;
     const laneClear = (a, b, time) => laneSafety(a, b, time || dist(a, b) / 520, opponents, ballAt);
@@ -539,11 +567,11 @@
       reason = "moverse a un espacio adelantado sin tapar al compañero con la pelota";
       planCount = 7;
     } else if (theyHaveBall || opponentFirst) {
-      if (goalCoverDuty && dist(mine, ball) > 42) {
+      if (goalCoverDuty && dist(mine, ball) > 42 && !selfCanSave) {
         // Keep the last defender goal-side and shade toward the predicted shot lane.
-        const coverY = opponentShotThreat
-          ? lerp(ourGoal,threatPos,0.23).y
-          : ballSoon.y*0.42;
+        const coverY = ownGoalIncoming && ownGoalHitPoint
+          ? ownGoalHitPoint.y*0.66
+          : (opponentShotThreat ? lerp(ourGoal,threatPos,0.23).y : ballSoon.y*0.42);
         target = {
           x: ourGoal.x + attack * (ownGoalDepth < 150 ? 36 : 74),
           y: clamp(coverY,-48,48)
@@ -640,6 +668,9 @@
     prediction.exactPhysics = ballSamples.length >= 1;
     prediction.opponentShotThreat = opponentShotThreat;
     prediction.openGoalLane = openGoalLane;
+    prediction.ownGoalIncoming = ownGoalIncoming;
+    prediction.ownGoalHitTime = Number.isFinite(ownGoalHitTime)?Number(ownGoalHitTime.toFixed(2)):null;
+    prediction.ownGoalHitPoint = ownGoalHitPoint;
     prediction.plannedAlternatives = planCount;
     prediction.pressure = Number.isFinite(pressure) ? Math.round(pressure) : null;
     prediction.bestOwnArrival = ownEta[0] ? Number(ownEta[0].eta.toFixed(2)) : null;
