@@ -138,6 +138,71 @@ function point(d){if(!d)return null;for(const q of [d.ext,d]){const p=q?.pos||q;
 function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
 function direction(dx,dy){const l=Math.hypot(dx,dy);if(l<8)return{x:0,y:0};dx/=l;dy/=l;return{x:dx>.25?1:dx<-.25?-1:0,y:dy>.25?1:dy<-.25?-1:0}}
 function keys(x,y,k){return(x<0?4:0)|(x>0?8:0)|(y<0?1:0)|(y>0?2:0)|(k?16:0)}
+
+// Use node-haxball's official extrapolator when available. It writes predicted
+// disc positions to .ext without advancing the live match.
+function sampleExactBallPath(r){
+ const samples=[];
+ if(typeof r?.extrapolate!=='function')return samples;
+ for(const ms of [70,130,210,310,450]){
+  try{
+   const projected=r.extrapolate(ms);
+   const projectedDisc=projected?.gameState?.physicsState?.discs?.[0]
+     ||projected?.gameState?.discs?.[0]
+     ||projected?.physicsState?.discs?.[0];
+   const pos=point(projectedDisc)||point(r.getBall?.(true)||r.getBall?.());
+   if(pos)samples.push({t:ms/1000,pos});
+  }catch(error){console.debug('ERV ball forecast:',error?.message||error)}
+ }
+ try{r.extrapolate(0)}catch(_){}
+ return samples;
+}
+
+const motionMemory={target:null,role:null,at:0,axisX:0,axisY:0};
+function hysteresisAxis(value,last){
+ const enter=0.31,leave=0.15,reverse=0.39;
+ if(last===1){if(value>leave)return 1;if(value< -reverse)return -1;return 0}
+ if(last===-1){if(value< -leave)return -1;if(value>reverse)return 1;return 0}
+ if(value>enter)return 1;
+ if(value< -enter)return -1;
+ return 0;
+}
+function smoothSteer(mine,target,velocity,roleName,now){
+ const dt=motionMemory.at?Math.max(0.016,Math.min(0.12,(now-motionMemory.at)/1000)):0.05;
+ const jump=motionMemory.target?dist(motionMemory.target,target):Infinity;
+ const urgent=/shooting|passing|bank-passing|pressing|intercepting|goal-cover|clearance/.test(roleName);
+ const tau=urgent?0.075:0.14;
+ const alpha=!motionMemory.target||jump>175?1:1-Math.exp(-dt/tau);
+ const smoothed={
+  x:motionMemory.target?motionMemory.target.x+(target.x-motionMemory.target.x)*alpha:target.x,
+  y:motionMemory.target?motionMemory.target.y+(target.y-motionMemory.target.y)*alpha:target.y
+ };
+ motionMemory.target=smoothed;
+ motionMemory.role=roleName;
+ motionMemory.at=now;
+
+ const dx=smoothed.x-mine.x,dy=smoothed.y-mine.y;
+ const distance=Math.hypot(dx,dy);
+ const speed=Math.hypot(velocity.x,velocity.y);
+ if(distance<15&&speed<24){
+  motionMemory.axisX=0;motionMemory.axisY=0;
+  return{x:0,y:0};
+ }
+ const n=distance>0.001?{x:dx/distance,y:dy/distance}:{x:0,y:0};
+ const desiredSpeed=Math.min(178,Math.sqrt(2*920*Math.max(0,distance-10)));
+ const desired={x:n.x*desiredSpeed,y:n.y*desiredSpeed};
+ // PD-style steering: accelerate toward the waypoint, counter-steer to brake.
+ let fx=desired.x-velocity.x*0.92;
+ let fy=desired.y-velocity.y*0.92;
+ let magnitude=Math.hypot(fx,fy);
+ if(magnitude<13&&distance>22){fx=n.x;fy=n.y;magnitude=1}
+ if(magnitude>0){fx/=magnitude;fy/=magnitude}
+ const x=hysteresisAxis(fx,motionMemory.axisX);
+ const y=hysteresisAxis(fy,motionMemory.axisY);
+ motionMemory.axisX=x;motionMemory.axisY=y;
+ return{x,y};
+}
+
 function vectorOf(value){
  if(!value)return null;
  const x=Array.isArray(value)?Number(value[0]):Number(value.x),y=Array.isArray(value)?Number(value[1]):Number(value.y);
@@ -168,6 +233,7 @@ function neuralAction(obs){
 }
 function think(r){
  ticks++;
+ try{r.extrapolate?.(0)}catch(_){}
  const me=r.currentPlayer,team=teamId(me),ball=point(r.getBall?.(true)||r.getBall?.()),players=Array.isArray(r.state?.players)?r.state.players:[],now=Date.now();
  if(!ball){r.setKeyState(0);return}
  const velocities=new Map();
@@ -179,6 +245,7 @@ function think(r){
   return{x:x*scale,y:y*scale};
  };
  const ballV=estimateVelocity(ball,previousBall);velocities.set('ball',ballV);previousBall={pos:ball,at:now};
+ const ballForecast=sampleExactBallPath(r);
  for(const p of players){if(!p?.disc)continue;const pos=point(p.disc);if(!pos)continue;const old=previousPlayers.get(p.id);velocities.set(p.id,estimateVelocity(pos,old));previousPlayers.set(p.id,{pos,at:now})}
  if(mode==='learn')observe(r,ball,players,velocities);
  if(!me||(team!==1&&team!==2)){role='spectator';r.setKeyState(0);return}
@@ -193,10 +260,10 @@ function think(r){
   const decision=window.ERVTactics.decide({
    team,selfId:r.currentPlayerId,mine,ball,ballVelocity:ballV,
    mineVelocity:velocities.get(r.currentPlayerId)||{x:0,y:0},
-   players:tacticalPlayers,goalX:420,passRequests:[...passRequests.values()].filter(q=>q.until>Date.now())
+   players:tacticalPlayers,goalX:420,ballPredictions:ballForecast,passRequests:[...passRequests.values()].filter(q=>q.until>Date.now())
   });
   role=decision.role;
-  const move=direction(decision.target.x-mine.x,decision.target.y-mine.y);
+  const move=smoothSteer(mine,decision.target,velocities.get(r.currentPlayerId)||{x:0,y:0},decision.role,now);
   const doKick=Boolean(decision.kick&&now-lastKick>300);
   if(doKick)lastKick=now;
   r.setKeyState(keys(move.x,move.y,doKick));
@@ -219,7 +286,7 @@ function think(r){
    }
   }else if(mode==='learn'&&!decision.owner&&now-lastDribbleAt>1800){lastPossessor=null}
   if(ticks%90===0){
-   document.getElementById('analysis').textContent='Plan '+role+' · '+(decision.reason||'evaluación de cancha')+' · '+(decision.plannedAlternatives||0)+' alternativas · pelota +0,24s: '+Math.round(decision.prediction?.ballIn025?.x||0)+','+Math.round(decision.prediction?.ballIn025?.y||0)+' · llegada propia/rival: '+(decision.prediction?.bestOwnArrival??'—')+'/'+(decision.prediction?.bestOpponentArrival??'—')+' s · '+decision.teamSize+' aliados / '+decision.opponentCount+' rivales.';
+   document.getElementById('analysis').textContent='Plan '+role+' · '+(decision.reason||'evaluación de cancha')+' · '+(decision.plannedAlternatives||0)+' alternativas · predicción '+(ballForecast.length?'física real':'estimada')+' · mirada: '+Math.round(decision.prediction?.lookPoint?.x||0)+','+Math.round(decision.prediction?.lookPoint?.y||0)+' · +0,24s: '+Math.round(decision.prediction?.ballIn025?.x||0)+','+Math.round(decision.prediction?.ballIn025?.y||0)+' · llegada propia/rival: '+(decision.prediction?.bestOwnArrival??'—')+'/'+(decision.prediction?.bestOpponentArrival??'—')+' s · '+decision.teamSize+' aliados / '+decision.opponentCount+' rivales.';
    updateLearningStats();
   }
   return;
