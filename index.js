@@ -260,7 +260,7 @@ function think(r){
  const mine=point(r.getPlayerDisc?.(r.currentPlayerId)||me.disc,false);if(!mine){r.setKeyState(0);return}
  const opponentTeam=team===1?2:1;
  const liveMates=players.filter(p=>p&&p.id!==r.currentPlayerId&&teamId(p)===team&&point(p.disc,false));
- const liveOpponents=players.filter(p=>p&&teamId(p)===opponentTeam&&point(p.disc));
+ const liveOpponents=players.filter(p=>p&&teamId(p)===opponentTeam&&point(p.disc,false));
  if(window.ERVTactics){
   const tacticalPlayers=players.filter(p=>p&&p.disc).map(p=>({
    id:p.id,team:teamId(p),pos:point(p.disc,false),velocity:velocities.get(p.id)||{x:0,y:0}
