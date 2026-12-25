@@ -60,6 +60,7 @@ label{display:block;font-size:13px;color:#c6d2eb;margin:17px 0 7px}input{width:1
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/pako-jszip.min.js"></script>
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/src/api.js"></script>
 <script src="/erv-tactics.js"></script>
+<script src="/erv-vitor-planner.js"></script>
 <script>
 const $=id=>document.getElementById(id);
 const botSlot=new URLSearchParams(location.search).get("slot");if(botSlot&&$("name"))$("name").value="ERV "+botSlot;
@@ -328,16 +329,35 @@ function think(r){
    players:tacticalPlayers,goalX:420,ballPredictions:ballForecast,passRequests:[...passRequests.values()].filter(q=>q.until>Date.now())
   });
   role=decision.role;
-  const emergencyOverride=decision.role==='own-goal-save'
-    ||decision.role==='own-goal-clear'||decision.role==='goal-cover'
-    ||decision.role==='supporting-save';
-  // Keep the validated tactical planner in control. The newly trained PPO
-  // policy is experimental: its live actions regressed in real matches, so
-  // it must not override movement, passing, pressing or shooting decisions
-  // until it passes the same in-room evaluation as the tactical baseline.
+  // Vitor Kloy's MIT lookahead planner is used as a second-stage dribble
+  // evaluator only while ERV itself controls the ball. Team decisions
+  // (passes, support, pressing and defensive duties) remain with ERV Tactics.
+  let directAction=null;
+  const ownsBall=decision.owner&&String(decision.owner.id)===String(r.currentPlayerId);
+  const plannerEligible=ownsBall&&['dribbling','feinting'].includes(decision.role)
+    &&dist(mine,ball)<52&&window.ERVVitorPlanner;
+  if(plannerEligible){
+   try{
+    directAction=window.ERVVitorPlanner.decide({
+     team,selfId:r.currentPlayerId,mine,ball,
+     mineVelocity:velocities.get(r.currentPlayerId)||{x:0,y:0},
+     ballVelocity:ballV,players:tacticalPlayers,fieldBounds:readFieldBounds(r),
+     previousDirection:window.__ervVitorPreviousDirection||{x:0,y:0}
+    });
+    if(directAction){
+     window.__ervVitorPreviousDirection={x:directAction.dirX,y:directAction.dirY};
+     role='lookahead-'+(directAction.kick?'touch':'dribble');
+     decision.reason='búsqueda de 2 niveles con física aproximada de HaxBall';
+    }
+   }catch(error){console.warn('ERV Vitor planner fallback:',error)}
+  }
+  // The PPO network remains experimental and does not control live actions.
   neuralLastAction={dx:0,dy:0,kick:false,valid:false};
-  const move=direction(decision.target.x-mine.x,decision.target.y-mine.y);
-  const doKick=Boolean(decision.kick&&now-lastKick>300);
+  const move=directAction
+    ?{x:directAction.dirX,y:directAction.dirY}
+    :direction(decision.target.x-mine.x,decision.target.y-mine.y);
+  const kickIntent=directAction?directAction.kick:decision.kick;
+  const doKick=Boolean(kickIntent&&now-lastKick>300);
   if(doKick)lastKick=now;
   r.setKeyState(keys(move.x,move.y,doKick));
   if(mode==='learn'&&decision.owner){
