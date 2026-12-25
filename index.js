@@ -125,7 +125,7 @@ setInterval(flushTraining,5000);
 function loadExamples(){try{return JSON.parse(localStorage.getItem(DATA_KEY)||'[]')}catch(_){return []}}
 let examples=loadExamples();
 function saveExample(item){examples.push(item);trainingQueue.push(item);if(examples.length>12000)examples=examples.slice(-12000);if(trainingQueue.length>1000)trainingQueue.shift();try{localStorage.setItem(DATA_KEY,JSON.stringify(examples))}catch(_){say('Almacenamiento lleno; exportá los datos.')}document.getElementById('samples').textContent=examples.length+' situaciones guardadas · '+uploadedCount+' en la nube'}
-function observe(r,ball,players,velocities){const now=Date.now();if(now-lastSample<180||!ball)return;lastSample=now;const ps=players.filter(p=>p&&p.disc).map(p=>({id:p.id,team:teamId(p),pos:point(p.disc),velocity:velocities.get(p.id)||{x:0,y:0}})).filter(p=>p.pos);if(!ps.length)return;saveExample({t:now,kind:'observation',ball,ballVelocity:velocities.get('ball')||{x:0,y:0},players:ps});learned.observations++;if(ticks%90===0){updateLearningStats();document.getElementById('analysis').textContent='Aprendiendo de '+ps.length+' jugadores: posiciones, desplazamientos y trayectorias.'}}
+function observe(r,ball,players,velocities){const now=Date.now();if(now-lastSample<180||!ball)return;lastSample=now;const ps=players.filter(p=>p&&p.disc).map(p=>({id:p.id,team:teamId(p),pos:point(p.disc,false),velocity:velocities.get(p.id)||{x:0,y:0}})).filter(p=>p.pos);if(!ps.length)return;saveExample({t:now,kind:'observation',ball,ballVelocity:velocities.get('ball')||{x:0,y:0},players:ps});learned.observations++;if(ticks%90===0){updateLearningStats();document.getElementById('analysis').textContent='Aprendiendo de '+ps.length+' jugadores: posiciones, desplazamientos y trayectorias.'}}
 document.getElementById('samples').textContent=examples.length+' situaciones guardadas';
 document.getElementById('mode').addEventListener('change',e=>{mode=e.target.value;document.getElementById('analysis').textContent=mode==='learn'?'Aprender jugando: ERV juega y registra lo que ocurre.':'Modo jugar: aprendizaje pausado; ERV usa únicamente conocimientos guardados.';if(joined)joined.setKeyState(0);});
 // El aprendizaje se conserva en Neon; no se requiere exportación manual.
@@ -134,31 +134,27 @@ function say(s){statusBox.textContent=s}
 function report(patch){const now=Date.now();if(now-lastReport<1800&&patch.status==='connected')return;lastReport=now;fetch('/api/status',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(patch)}).catch(()=>{})}
 function parseId(value){const u=new URL(value);const id=u.searchParams.get('c');if(!id)throw new Error('El enlace no contiene el código ?c=.');return id}
 function teamId(p){return typeof p?.team==='number'?p.team:(p?.team?.id??0)}
-function point(d){if(!d)return null;for(const q of [d.ext,d]){const p=q?.pos||q;if(!p)continue;const x=Array.isArray(p)?Number(p[0]):Number(p.x),y=Array.isArray(p)?Number(p[1]):Number(p.y);if(Number.isFinite(x)&&Number.isFinite(y))return{x,y}}return null}
+function point(d,includeExtrapolated=true){if(!d)return null;const sources=includeExtrapolated?[d.ext,d]:[d];for(const q of sources){const p=q?.pos||q;if(!p)continue;const x=Array.isArray(p)?Number(p[0]):Number(p.x),y=Array.isArray(p)?Number(p[1]):Number(p.y);if(Number.isFinite(x)&&Number.isFinite(y))return{x,y}}return null}
 function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
 function direction(dx,dy){const l=Math.hypot(dx,dy);if(l<8)return{x:0,y:0};dx/=l;dy/=l;return{x:dx>.25?1:dx<-.25?-1:0,y:dy>.25?1:dy<-.25?-1:0}}
 function keys(x,y,k){return(x<0?4:0)|(x>0?8:0)|(y<0?1:0)|(y>0?2:0)|(k?16:0)}
 
 // Use node-haxball's official extrapolator when available. It writes predicted
 // disc positions to .ext without advancing the live match.
-let ballPathCache={at:0,samples:[]};
-function sampleExactBallPath(r,now){
- const samples=[];
- if(typeof r?.extrapolate!=='function')return samples;
- if(now-ballPathCache.at<90&&ballPathCache.samples.length>=2)return ballPathCache.samples;
- for(const ms of [100,260,500]){
-  try{
-   const projected=r.extrapolate(ms);
-   const projectedDisc=projected?.gameState?.physicsState?.discs?.[0]
-     ||projected?.gameState?.discs?.[0]
-     ||projected?.physicsState?.discs?.[0];
-   const pos=point(projectedDisc)||point(r.getBall?.(true)||r.getBall?.());
-   if(pos)samples.push({t:ms/1000,pos});
-  }catch(error){console.debug('ERV ball forecast:',error?.message||error)}
+function sampleExactBallPath(r){
+ if(typeof r?.extrapolate!=='function')return [];
+ try{
+  // node-haxball allows one extrapolation call per game tick and caps it at 200 ms.
+  const projected=r.extrapolate(180);
+  const projectedDisc=projected?.gameState?.physicsState?.discs?.[0]
+    ||projected?.gameState?.discs?.[0]
+    ||projected?.physicsState?.discs?.[0];
+  const pos=point(r.getBall?.(true),true)||point(projectedDisc,true);
+  return pos?[{t:0.18,pos}]:[];
+ }catch(error){
+  console.debug('ERV exact ball forecast:',error?.message||error);
+  return [];
  }
- try{r.extrapolate(0)}catch(_){}
- if(samples.length>=2)ballPathCache={at:now,samples};
- return samples;
 }
 
 const motionMemory={target:null,role:null,at:0,axisX:0,axisY:0};
@@ -246,7 +242,7 @@ function neuralAction(obs){
 }
 function think(r){
  ticks++;
-  const me=r.currentPlayer,team=teamId(me),ball=point(r.getBall?.(true)||r.getBall?.()),players=Array.isArray(r.state?.players)?r.state.players:[],now=Date.now();
+  const me=r.currentPlayer,team=teamId(me),ball=point(r.getBall?.(),false),players=Array.isArray(r.state?.players)?r.state.players:[],now=Date.now();
  if(!ball){r.setKeyState(0);return}
  const velocities=new Map();
  const estimateVelocity=(pos,old)=>{
@@ -257,17 +253,17 @@ function think(r){
   return{x:x*scale,y:y*scale};
  };
  const ballV=estimateVelocity(ball,previousBall);velocities.set('ball',ballV);previousBall={pos:ball,at:now};
- const ballForecast=sampleExactBallPath(r,now);
- for(const p of players){if(!p?.disc)continue;const pos=point(p.disc);if(!pos)continue;const old=previousPlayers.get(p.id);velocities.set(p.id,estimateVelocity(pos,old));previousPlayers.set(p.id,{pos,at:now})}
+ const ballForecast=sampleExactBallPath(r);
+ for(const p of players){if(!p?.disc)continue;const pos=point(p.disc,false);if(!pos)continue;const old=previousPlayers.get(p.id);velocities.set(p.id,estimateVelocity(pos,old));previousPlayers.set(p.id,{pos,at:now})}
  if(mode==='learn')observe(r,ball,players,velocities);
  if(!me||(team!==1&&team!==2)){role='spectator';r.setKeyState(0);return}
- const mine=point(r.getPlayerDisc?.(r.currentPlayerId,true)||r.getPlayerDisc?.(r.currentPlayerId)||me.disc);if(!mine){r.setKeyState(0);return}
+ const mine=point(r.getPlayerDisc?.(r.currentPlayerId)||me.disc,false);if(!mine){r.setKeyState(0);return}
  const opponentTeam=team===1?2:1;
- const liveMates=players.filter(p=>p&&p.id!==r.currentPlayerId&&teamId(p)===team&&point(p.disc));
+ const liveMates=players.filter(p=>p&&p.id!==r.currentPlayerId&&teamId(p)===team&&point(p.disc,false));
  const liveOpponents=players.filter(p=>p&&teamId(p)===opponentTeam&&point(p.disc));
  if(window.ERVTactics){
   const tacticalPlayers=players.filter(p=>p&&p.disc).map(p=>({
-   id:p.id,team:teamId(p),pos:point(p.disc),velocity:velocities.get(p.id)||{x:0,y:0}
+   id:p.id,team:teamId(p),pos:point(p.disc,false),velocity:velocities.get(p.id)||{x:0,y:0}
   })).filter(p=>p.pos);
   const decision=window.ERVTactics.decide({
    team,selfId:r.currentPlayerId,mine,ball,ballVelocity:ballV,
@@ -306,7 +302,7 @@ function think(r){
  const attack=team===1?1:-1,goal={x:attack*(Number(neuralPolicy?.goal_x)||430),y:0},horizon=0.34;
  const predict=(p,v,t=horizon)=>({x:p.x+v.x*t,y:p.y+v.y*t});
  const predictedBall=predict(ball,ballV),mates=[],opps=[];
- for(const p of players){if(!p?.disc||p.id===r.currentPlayerId)continue;const pos=point(p.disc);if(!pos)continue;const v=velocities.get(p.id)||{x:0,y:0},future=predict(pos,v);const item={id:p.id,pos,future,velocity:v,distBall:dist(future,predictedBall)};if(teamId(p)===team)mates.push(item);else if(teamId(p)===opponentTeam)opps.push(item)}
+ for(const p of players){if(!p?.disc||p.id===r.currentPlayerId)continue;const pos=point(p.disc,false);if(!pos)continue;const v=velocities.get(p.id)||{x:0,y:0},future=predict(pos,v);const item={id:p.id,pos,future,velocity:v,distBall:dist(future,predictedBall)};if(teamId(p)===team)mates.push(item);else if(teamId(p)===opponentTeam)opps.push(item)}
  const mineV=velocities.get(r.currentPlayerId)||{x:0,y:0},futureMine=predict(mine,mineV),mineDist=dist(futureMine,predictedBall),nearestMate=mates.reduce((a,b)=>!a||b.distBall<a.distBall?b:a,null),first=!nearestMate||mineDist<=nearestMate.distBall+10;
  const goalDist=dist(predictedBall,goal),nearestOpponent=opps.reduce((a,b)=>!a||dist(b.future,futureMine)<dist(a.future,futureMine)?b:a,null);
  const possessor=[{id:r.currentPlayerId,team,pos:futureMine,d:mineDist},...mates.map(m=>({id:m.id,team,pos:m.future,d:m.distBall})),...opps.map(o=>({id:o.id,team:opponentTeam,pos:o.future,d:o.distBall}))].filter(p=>p.d<34).sort((a,b)=>a.d-b.d)[0]||null;
