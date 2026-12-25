@@ -135,7 +135,7 @@ jobs:
       - name: Export the selected shared-observation policy
         working-directory: ${{ runner.temp }}/wazbot
         run: |
-          python - <<'PY'
+          uv run --no-sync python - <<'PY'
           import json, os
           from pathlib import Path
           import torch
