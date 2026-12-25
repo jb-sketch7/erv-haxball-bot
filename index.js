@@ -304,7 +304,7 @@ roomId=parseId($('room').value.trim());
 const name=$('name').value.trim()||'ERV',avatar=$('avatar').value.trim()||'17';
 joinBtn.disabled=true;say('Generando identidad y conectando desde el navegador…');
 report({status:'connecting',roomConfigured:true,roomId,botName:name,avatar,ticks:0,role:'connecting',error:null,roomConnected:false});
-const API=abcHaxballAPI(window,{proxy:{WebSocketUrl:'wss://node-haxball.onrender.com/',HttpUrl:'https://node-haxball.onrender.com/rs/'}});
+const API=abcHaxballAPI(window,{proxy:{WebSocketUrl:'wss://node-haxball.onrender.com/',HttpUrl:'https://node-haxball.onrender.com/rs/'},stunServer:'stun:stun.cloudflare.com:3478'});
 const generated=await API.Utils.generateAuth();
 const authObj=generated[1];
 let detectedGeo={lat:40,lon:40};
