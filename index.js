@@ -52,7 +52,7 @@ label{display:block;font-size:13px;color:#c6d2eb;margin:17px 0 7px}input{width:1
 <button id="join" type="submit">Entrar a la sala</button><button id="stop" type="button">Desconectar</button>
 </form>
 <div class="status" id="status">Listo. Usá únicamente salas propias, privadas o con permiso del anfitrión.</div>
-<section class="training"><h2>Centro de entrenamiento</h2><label for="mode">Modo de ERV</label><select id="mode"><option value="play">Jugar</option><option value="observe">Observar partida</option><option value="practice">Entrenamiento guiado</option></select><div class="metrics" id="samples">0 situaciones guardadas</div><div class="metrics" id="analysis">Esperando una partida para analizar.</div><button id="export" type="button">Exportar ejemplos de entrenamiento</button><button id="resetTraining" type="button" style="background:#6b2938;color:#fff">Borrar conocimientos y reiniciar entrenamiento</button><div class="hint">Esto elimina los ejemplos guardados en este navegador. No modifica el código ni la estrategia base de ERV.</div></section><div class="hint">ERV ahora conecta desde este navegador. Mantené esta pestaña abierta mientras juega. Si la cerrás, el bot se desconecta.</div>
+<section class="training"><h2>Centro de entrenamiento</h2><label for="mode">Modo de ERV</label><select id="mode"><option value="play">Jugar · usar conocimientos</option><option value="learn">Aprender jugando · jugar y observar</option></select><div class="metrics" id="samples">Cargando conocimientos...</div><div class="metrics" id="analysis">ERV usará sus conocimientos guardados para decidir.</div><div class="hint">Aprender jugando registra situaciones, pases, recepciones, regates y pérdidas. Jugar utiliza lo aprendido sin agregar nuevos registros.</div></section><div class="hint">ERV ahora conecta desde este navegador. Mantené esta pestaña abierta mientras juega. Si la cerrás, el bot se desconecta.</div>
 </main>
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/json5.min.js"></script>
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/pako-jszip.min.js"></script>
@@ -62,6 +62,11 @@ const $=id=>document.getElementById(id);
 const form=$('form'),statusBox=$('status'),joinBtn=$('join');
 let joined=null,pending=null,active=false,ticks=0,lastKick=0,lastReport=0,role='waiting',roomId=null;
 let mode='play',lastSample=0;
+const learned={passes:0,completedPasses:0,dribbles:0,turnovers:0,observations:0};
+const previousPlayers=new Map();let previousBall=null,lastPossessor=null,lastDribbleAt=0,lastRemoteLoad=0;
+function updateLearningStats(){const rate=learned.passes?Math.round(learned.completedPasses/learned.passes*100):0;document.getElementById('samples').textContent=learned.observations+' observaciones · '+learned.passes+' pases ('+rate+'% completados) · '+learned.dribbles+' regates · '+learned.turnovers+' pérdidas · '+uploadedCount+' eventos en Neon'}
+async function loadRemoteKnowledge(){try{const r=await fetch('/api/training/knowledge');if(!r.ok)return;const d=await r.json(),v=d.stats||{};learned.observations=Number(v.observations)||0;learned.passes=Number(v.passes)||0;learned.completedPasses=Number(v.completedPasses)||0;learned.dribbles=Number(v.dribbles)||0;learned.turnovers=Number(v.turnovers)||0;uploadedCount=Number(d.total)||0;lastRemoteLoad=Date.now();updateLearningStats();document.getElementById('analysis').textContent='Conocimientos recuperados de Neon. ERV puede jugar con lo aprendido.'}catch(e){console.warn('No se pudo cargar el aprendizaje remoto',e)}}
+loadRemoteKnowledge();
 const DATA_KEY='erv_training_examples_v1';
 const trainingQueue=[];
 const browserSessionId=(window.crypto&&crypto.randomUUID)?crypto.randomUUID():(Date.now()+'-'+Math.random().toString(36).slice(2));
@@ -80,11 +85,11 @@ setInterval(flushTraining,5000);
 function loadExamples(){try{return JSON.parse(localStorage.getItem(DATA_KEY)||'[]')}catch(_){return []}}
 let examples=loadExamples();
 function saveExample(item){examples.push(item);trainingQueue.push(item);if(examples.length>12000)examples=examples.slice(-12000);if(trainingQueue.length>1000)trainingQueue.shift();try{localStorage.setItem(DATA_KEY,JSON.stringify(examples))}catch(_){say('Almacenamiento lleno; exportá los datos.')}document.getElementById('samples').textContent=examples.length+' situaciones guardadas · '+uploadedCount+' en la nube'}
-function observe(r,ball,players){const now=Date.now();if(now-lastSample<200||!ball)return;lastSample=now;const ps=players.filter(p=>p&&p.disc).map(p=>({team:teamId(p),pos:point(p.disc)})).filter(p=>p.pos);if(!ps.length)return;saveExample({t:now,kind:'observation',ball,players:ps});if(ticks%90===0)document.getElementById('analysis').textContent='Observando '+ps.length+' jugadores. ERV registra posiciones y movimiento de la pelota sin intervenir.'}
+function observe(r,ball,players,velocities){const now=Date.now();if(now-lastSample<180||!ball)return;lastSample=now;const ps=players.filter(p=>p&&p.disc).map(p=>({id:p.id,team:teamId(p),pos:point(p.disc),velocity:velocities.get(p.id)||{x:0,y:0}})).filter(p=>p.pos);if(!ps.length)return;saveExample({t:now,kind:'observation',ball,ballVelocity:velocities.get('ball')||{x:0,y:0},players:ps});learned.observations++;if(ticks%90===0){updateLearningStats();document.getElementById('analysis').textContent='Aprendiendo de '+ps.length+' jugadores: posiciones, desplazamientos y trayectorias.'}}
 document.getElementById('samples').textContent=examples.length+' situaciones guardadas';
-document.getElementById('mode').addEventListener('change',e=>{mode=e.target.value;document.getElementById('analysis').textContent=mode==='observe'?'Observación activa: ERV no controla al jugador.':mode==='practice'?'Práctica activa: registra decisiones para revisarlas.':'Modo juego activo.';if(mode==='observe'&&joined)joined.setKeyState(0)});
-document.getElementById('export').addEventListener('click',()=>{const blob=new Blob([JSON.stringify({version:1,examples},null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='erv-training-examples.json';a.click();URL.revokeObjectURL(a.href)});
-document.getElementById('resetTraining').addEventListener('click',()=>{if(!confirm('¿Borrar todos los ejemplos y reiniciar el entrenamiento de ERV en este navegador? Esta acción no se puede deshacer.'))return;examples=[];try{localStorage.removeItem(DATA_KEY)}catch(_){}mode='play';document.getElementById('mode').value='play';document.getElementById('samples').textContent='0 situaciones guardadas';document.getElementById('analysis').textContent='Entrenamiento reiniciado. No hay ejemplos guardados.';if(joined)joined.setKeyState(0);say('Entrenamiento reiniciado. Se borraron los ejemplos locales.');});
+document.getElementById('mode').addEventListener('change',e=>{mode=e.target.value;document.getElementById('analysis').textContent=mode==='learn'?'Aprender jugando: ERV juega y registra lo que ocurre.':'Modo jugar: aprendizaje pausado; ERV usa únicamente conocimientos guardados.';if(joined)joined.setKeyState(0);});
+// El aprendizaje se conserva en Neon; no se requiere exportación manual.
+// El historial persistente no se borra desde el panel público.
 function say(s){statusBox.textContent=s}
 function report(patch){const now=Date.now();if(now-lastReport<1800&&patch.status==='connected')return;lastReport=now;fetch('/api/status',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(patch)}).catch(()=>{})}
 function parseId(value){const u=new URL(value);const id=u.searchParams.get('c');if(!id)throw new Error('El enlace no contiene el código ?c=.');return id}
@@ -94,31 +99,35 @@ function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
 function direction(dx,dy){const l=Math.hypot(dx,dy);if(l<8)return{x:0,y:0};dx/=l;dy/=l;return{x:dx>.25?1:dx<-.25?-1:0,y:dy>.25?1:dy<-.25?-1:0}}
 function keys(x,y,k){return(x<0?4:0)|(x>0?8:0)|(y<0?1:0)|(y>0?2:0)|(k?16:0)}
 function think(r){
-ticks++;
-const me=r.currentPlayer,team=teamId(me);
-const ball=point(r.getBall?.(true)||r.getBall?.());
-const players=Array.isArray(r.state?.players)?r.state.players:[];
-if(mode==='observe'){role='observing';observe(r,ball,players);r.setKeyState(0);return}
-if(!me||(team!==1&&team!==2)){role='spectator';r.setKeyState(0);return}
-const mine=point(r.getPlayerDisc?.(r.currentPlayerId,true)||r.getPlayerDisc?.(r.currentPlayerId)||me.disc);
-if(!ball||!mine){r.setKeyState(0);return}
-const mates=[],opps=[];
-for(const p of players){if(!p||p.id===r.currentPlayerId||!p.disc)continue;const pos=point(p.disc);if(!pos)continue;const t=teamId(p),item={pos,distBall:dist(pos,ball)};if(t===team)mates.push(item);else if(t===(team===1?2:1))opps.push(item)}
-const mineDist=dist(mine,ball),nearest=mates.reduce((a,b)=>!a||b.distBall<a.distBall?b:a,null),first=!nearest||mineDist<=nearest.distBall+8;
-const attack=team===1?1:-1,goal={x:attack*430,y:0},goalDist=dist(ball,goal);
-let target;
-if(first){target={x:ball.x-attack*10,y:ball.y};role=ball.x*attack< -90?'defender':'pressing'}
-else{const side=mine.y<=ball.y?-1:1;target={x:Math.max(-360,Math.min(360,ball.x+attack*105)),y:Math.max(-170,Math.min(170,ball.y+side*95))};role=goalDist<260?'attacker-support':'midfielder-support'}
-let pass=null;
-if(mineDist<42&&mates.length){pass=mates.filter(m=>(m.pos.x-ball.x)*attack>35).map(m=>({...m,pressure:opps.reduce((v,o)=>Math.min(v,dist(o.pos,m.pos)),Infinity)})).sort((a,b)=>b.pressure-a.pressure)[0]||null}
-let kick=false;
-if(mineDist<39){kick=true;target=pass&&goalDist>250?pass.pos:goal;role=pass&&goalDist>250?'passing':'shooting'}
-for(const mate of mates){if(dist(target,mate.pos)<34)target={x:target.x,y:Math.max(-185,Math.min(185,target.y+(target.y>=0?-55:55)))}}
-const move=direction(target.x-mine.x,target.y-mine.y),now=Date.now(),doKick=kick&&now-lastKick>350;
-if(doKick)lastKick=now;
-if(mode==='practice'&&ticks%6===0){saveExample({t:now,kind:'decision',team,ball,mine,role,target,action:{x:move.x,y:move.y,kick:doKick}});document.getElementById('analysis').textContent='Práctica: última acción registrada ('+role+'). Los ejemplos se guardan para análisis; todavía no se ajustan automáticamente los parámetros del bot.'}
-r.setKeyState(keys(move.x,move.y,doKick));
+ ticks++;
+ const me=r.currentPlayer,team=teamId(me),ball=point(r.getBall?.(true)||r.getBall?.()),players=Array.isArray(r.state?.players)?r.state.players:[],now=Date.now();
+ if(!ball){r.setKeyState(0);return}
+ const velocities=new Map(),ballV=previousBall?{x:(ball.x-previousBall.x)/0.18,y:(ball.y-previousBall.y)/0.18}:{x:0,y:0};velocities.set('ball',ballV);previousBall=ball;
+ for(const p of players){if(!p?.disc)continue;const pos=point(p.disc);if(!pos)continue;const old=previousPlayers.get(p.id);velocities.set(p.id,old?{x:(pos.x-old.x)/0.18,y:(pos.y-old.y)/0.18}:{x:0,y:0});previousPlayers.set(p.id,pos)}
+ if(mode==='learn')observe(r,ball,players,velocities);
+ if(!me||(team!==1&&team!==2)){role='spectator';r.setKeyState(0);return}
+ const mine=point(r.getPlayerDisc?.(r.currentPlayerId,true)||r.getPlayerDisc?.(r.currentPlayerId)||me.disc);if(!mine){r.setKeyState(0);return}
+ const attack=team===1?1:-1,opponentTeam=team===1?2:1,goal={x:attack*430,y:0},horizon=0.34;
+ const predict=(p,v,t=horizon)=>({x:p.x+v.x*t,y:p.y+v.y*t});
+ const predictedBall=predict(ball,ballV),mates=[],opps=[];
+ for(const p of players){if(!p?.disc||p.id===r.currentPlayerId)continue;const pos=point(p.disc);if(!pos)continue;const v=velocities.get(p.id)||{x:0,y:0},future=predict(pos,v);const item={id:p.id,pos,future,velocity:v,distBall:dist(future,predictedBall)};if(teamId(p)===team)mates.push(item);else if(teamId(p)===opponentTeam)opps.push(item)}
+ const mineV=velocities.get(r.currentPlayerId)||{x:0,y:0},futureMine=predict(mine,mineV),mineDist=dist(futureMine,predictedBall),nearestMate=mates.reduce((a,b)=>!a||b.distBall<a.distBall?b:a,null),first=!nearestMate||mineDist<=nearestMate.distBall+10;
+ const goalDist=dist(predictedBall,goal),nearestOpponent=opps.reduce((a,b)=>!a||dist(b.future,futureMine)<dist(a.future,futureMine)?b:a,null);
+ const possessor=[{id:r.currentPlayerId,team,pos:futureMine,d:mineDist},...mates.map(m=>({id:m.id,team,pos:m.future,d:m.distBall})),...opps.map(o=>({id:o.id,team:opponentTeam,pos:o.future,d:o.distBall}))].filter(p=>p.d<34).sort((a,b)=>a.d-b.d)[0]||null;
+ if(mode==='learn'&&possessor){if(lastPossessor&&lastPossessor.id!==possessor.id){if(lastPossessor.team===possessor.team){const event={t:now,kind:'learn_pass',from:lastPossessor.id,to:possessor.id,team:possessor.team,completed:true,forward:(possessor.pos.x-lastPossessor.pos.x)*attack>0};saveExample(event);learned.passes++;learned.completedPasses++}else{const event={t:now,kind:'learn_turnover',from:lastPossessor.id,to:possessor.id,team:possessor.team};saveExample(event);learned.turnovers++}updateLearningStats()}lastPossessor=possessor;if(now-lastDribbleAt>1500&&mineDist<34){const event={t:now,kind:'learn_dribble',player:r.currentPlayerId,team,progress:0};saveExample(event);learned.dribbles++;lastDribbleAt=now;updateLearningStats()}}else if(mode==='learn'&&!possessor&&now-lastDribbleAt>1800){lastPossessor=null}
+ let target,pass=null,kick=false;
+ if(first){target={x:predictedBall.x-ballV.x*0.08,y:predictedBall.y-ballV.y*0.08};role=predictedBall.x*attack< -90?'defender':'pressing'}
+ else{const side=mine.y<=predictedBall.y?-1:1;target={x:Math.max(-360,Math.min(360,predictedBall.x+attack*115)),y:Math.max(-175,Math.min(175,predictedBall.y+side*105))};role=goalDist<270?'attacker-support':'midfielder-support'}
+ if(mineDist<47&&mates.length){const candidates=mates.filter(m=>(m.future.x-predictedBall.x)*attack>24).map(m=>{const pressure=opps.reduce((v,o)=>Math.min(v,dist(o.future,m.future)),Infinity);const lane=opps.reduce((v,o)=>Math.min(v,distToSegment(o.future,predictedBall,m.future)),Infinity);const forward=(m.future.x-predictedBall.x)*attack,length=dist(predictedBall,m.future),score=Math.min(pressure,180)*0.48+Math.min(lane,100)*0.62+Math.min(forward,180)*0.24-Math.max(0,length-180)*0.22;return{...m,pressure,lane,score}}).sort((a,b)=>b.score-a.score);pass=candidates[0]||null}
+ const pressureAtBall=opps.reduce((v,o)=>Math.min(v,dist(o.future,predictedBall)),Infinity),passRate=learned.passes?learned.completedPasses/learned.passes:0.5,passThreshold=learned.passes>=8?(passRate>0.62?72:passRate<0.35?112:90):88;
+ if(mineDist<42){if(goalDist<205){kick=true;target=goal;role='shooting'}else if(pass&&pass.score>passThreshold&&(pressureAtBall<105||pass.pressure>85)){kick=true;target=pass.future;role='passing'}else{const danger=nearestOpponent?{x:futureMine.x-nearestOpponent.future.x,y:futureMine.y-nearestOpponent.future.y}:{x:0,y:0},evade=direction(danger.x,danger.y);target={x:predictedBall.x+attack*155,y:Math.max(-175,Math.min(175,predictedBall.y+evade.y*100+(Math.abs(danger.y)<35?(predictedBall.y>0?-70:70):0)))};role='dribbling'}}
+ for(const mate of mates){if(dist(target,mate.future)<42&&!kick)target={x:target.x,y:Math.max(-180,Math.min(180,target.y+(target.y>=0?-58:58)))}}
+ const move=direction(target.x-mine.x,target.y-mine.y),doKick=kick&&now-lastKick>360;if(doKick)lastKick=now;
+ if(mode==='learn'&&ticks%120===0){document.getElementById('analysis').textContent='Aprendiendo jugando: predice trayectorias, evalúa espacios y registra pases, regates y pérdidas. Última decisión: '+role+'.';updateLearningStats()}
+ r.setKeyState(keys(move.x,move.y,doKick));
 }
+function distToSegment(p,a,b){const dx=b.x-a.x,dy=b.y-a.y,l2=dx*dx+dy*dy;if(!l2)return dist(p,a);const t=Math.max(0,Math.min(1,((p.x-a.x)*dx+(p.y-a.y)*dy)/l2));return dist(p,{x:a.x+t*dx,y:a.y+t*dy})}
+
 form.addEventListener('submit',async e=>{
 e.preventDefault();if(active||pending)return;
 try{
@@ -158,6 +167,14 @@ window.addEventListener('beforeunload',()=>{try{pending?.cancel?.();joined?.leav
 
 app.get("/",(_req,res)=>res.type("html").send(panel));
 app.get("/health",(_req,res)=>res.json({ok:true,bot:"ERV Bot",database:dbReady?"connected":(pool?"starting":"not_configured"),...client}));
+app.get("/api/training/knowledge",async(_req,res)=>{
+  if(!dbReady)return res.status(503).json({ok:false,database:"unavailable"});
+  try{
+    const q=await pool.query(`SELECT COUNT(*) FILTER (WHERE event_type='observation')::int AS observations, COUNT(*) FILTER (WHERE event_type='learn_pass')::int AS passes, COUNT(*) FILTER (WHERE event_type='learn_pass' AND payload->>'completed'='true')::int AS "completedPasses", COUNT(*) FILTER (WHERE event_type='learn_dribble')::int AS dribbles, COUNT(*) FILTER (WHERE event_type='learn_turnover')::int AS turnovers, COUNT(*)::int AS total FROM public.erv_training_events`);
+    res.json({ok:true,stats:q.rows[0],total:q.rows[0].total});
+  }catch(error){console.error("Training knowledge error:",error.message);res.status(500).json({ok:false,error:"database_error"})}
+});
+
 app.get("/api/training/stats",async(_req,res)=>{
   if(!dbReady)return res.status(503).json({ok:false,database:"unavailable"});
   try{const q=await pool.query("SELECT COUNT(*)::int AS total FROM public.erv_training_events");res.json({ok:true,total:q.rows[0].total})}
