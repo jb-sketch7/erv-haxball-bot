@@ -101,7 +101,7 @@ jobs:
 
       - name: Train 3v3 self-play policy
         working-directory: ${{ runner.temp }}/wazbot
-        run: uv run src/train.py --iters 1800 --envs 64 --red 3 --blue 3 --device cpu --save-every 300
+        run: uv run --no-sync src/train.py --iters 1800 --envs 64 --red 3 --blue 3 --device cpu --save-every 300
 
       - name: Select strongest 3v3 checkpoint head-to-head
         working-directory: ${{ runner.temp }}/wazbot
@@ -130,7 +130,7 @@ jobs:
           '''
           p.write_text(s[:start] + fn + s[end:])
           PY
-          uv run src/select_ckpts.py
+          uv run --no-sync src/select_ckpts.py
 
       - name: Export the selected shared-observation policy
         working-directory: ${{ runner.temp }}/wazbot
