@@ -40,6 +40,8 @@ jobs:
           uv sync
           mkdir -p models/ckpts
           cp models/model.pt models/ckpts/it0.pt
+          # src/select.py shadows Python's standard-library select module during torch imports.
+          mv src/select.py src/select_ckpts.py
 
       - name: Fine-tune the pretrained policy with PPO self-play
         working-directory: ${{ runner.temp }}/wazbot
@@ -65,7 +67,7 @@ jobs:
 
       - name: Select strongest checkpoint head-to-head
         working-directory: ${{ runner.temp }}/wazbot
-        run: uv run src/select.py
+        run: uv run src/select_ckpts.py
 
       - name: Export the selected neural policy for the live browser bot
         working-directory: ${{ runner.temp }}/wazbot
