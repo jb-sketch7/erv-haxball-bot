@@ -61,6 +61,18 @@
         if (p.y < -187) { p.y = -187 + (-187 - p.y); v.y = Math.abs(v.y) * 0.78; }
         if (p.x > 418 && Math.abs(p.y) > 43) { p.x = 418 - (p.x - 418); v.x = -Math.abs(v.x) * 0.78; }
         if (p.x < -418 && Math.abs(p.y) > 43) { p.x = -418 + (-418 - p.x); v.x = Math.abs(v.x) * 0.78; }
+        // Goalpost discs (ball radius + post radius) produce diagonal rebounds.
+        for (const gx of [-418,418]) {
+          for (const gy of [-43,43]) {
+            const dx=p.x-gx,dy=p.y-gy,d=Math.hypot(dx,dy);
+            if(d>0&&d<18){
+              const nx=dx/d,ny=dy/d;
+              const vn=v.x*nx+v.y*ny;
+              if(vn<0){v.x-=1.78*vn*nx;v.y-=1.78*vn*ny;}
+              p.x=gx+nx*18;p.y=gy+ny*18;
+            }
+          }
+        }
         p.x = clamp(p.x, -420, 420); p.y = clamp(p.y, -190, 190);
       }
       return p;
