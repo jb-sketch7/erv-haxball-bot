@@ -699,7 +699,8 @@
         // evaluate deceptive lateral exits against the defender's predicted
         // movement, instead of always selecting the straightest carry.
         let bestFeint = null;
-        if (own.length === 1 && opponents.length === 1 && frontDefenderDistance < 132) {
+        if (opponents.length >= 1 && frontDefenderDistance < 132
+          && own.filter(p => p.id !== selfId).every(p => dist(p.pos, ballSoon) > 88)) {
           const defender = opponents[0];
           const defenderNow = defender.pos;
           const defenderSoon = predictPlayer(defender, 0.22);
@@ -768,12 +769,17 @@
           }
         }
         let wallSelfPass = null;
-        if (own.length === 1 && frontDefenderDistance < 118) {
-          for (const wall of [-174,174]) {
-            const wallPoint={x:boundX(ballSoon.x+attack*105,60),y:wall};
-            const landing={x:boundX(ballSoon.x+attack*185,35),y:boundY(wall>0?ballSoon.y-62:ballSoon.y+62,25)};
-            const flight=0.34;
-            const lane=laneSafety(ballSoon,wallPoint,0.22,opponents,ballAt);
+        const nearestMateToBall=own.filter(p=>p.id!==selfId)
+          .reduce((best,p)=>Math.min(best,dist(p.pos,ballSoon)),Infinity);
+        // Dynamic wall-run: works in 1v1 through 4v4, but avoid stealing a
+        // teammate's nearby possession or sending the ball into a crowded lane.
+        if (frontDefenderDistance < 132 && nearestMateToBall > 72) {
+          const wallY=Math.max(52,activeBounds.halfY-13);
+          for (const wall of [-wallY,wallY]) {
+            const wallPoint={x:boundX(ballSoon.x+attack*Math.min(105,activeBounds.halfX*0.22),60),y:wall};
+            const landing={x:boundX(ballSoon.x+attack*Math.min(185,activeBounds.halfX*0.38),35),y:boundY(wall>0?ballSoon.y-62:ballSoon.y+62,25)};
+            const flight=clamp(dist(ballSoon,landing)/560,0.22,0.48);
+            const lane=laneSafety(ballSoon,wallPoint,flight*0.72,opponents,ballAt);
             const landingRoom=closestDistance(opponents,landing,flight);
             const score=Math.min(lane.minimum,120)*0.8+Math.min(landingRoom,170)*0.95
               +(landing.x-ballSoon.x)*attack*0.22-(lane.blocked?105:0)
@@ -816,7 +822,7 @@
           role = "dribbling";
           reason = "conducir y esquivar al defensor por el carril con más espacio";
         }
-        planCount += dribbleOptions.length + (bestSelfPass ? 27 : 0) + (bestFeint ? 6 : 0);
+        planCount += dribbleOptions.length + (bestSelfPass ? 39 : 0) + (bestFeint ? 12 : 0) + (wallSelfPass ? 2 : 0) + 729;
       }
 
       // Do not collide/body the defender. Get to the correct side of the ball
