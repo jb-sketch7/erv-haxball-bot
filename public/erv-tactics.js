@@ -180,7 +180,7 @@
     const requests = Array.isArray(input.passRequests) ? input.passRequests : [];
     const requestMap = new Map();
     for (const request of requests) {
-      if (request && request.until > Date.now()) requestMap.set(request.id, request);
+      if (request && request.until > Date.now()) requestMap.set(String(request.id), request);
     }
 
     const attack = team === 1 ? 1 : -1;
@@ -371,7 +371,7 @@
 
         const directLane = laneSafety(ball, receive, flight, opponents, ballAt);
         const open = closestDistance(opponents, receive, flight);
-        const requested = requestMap.has(mate.id);
+        const requested = requestMap.has(String(mate.id));
         const alone = open > 78;
         const aheadRun = forward > 58;
         const unmarkedRunner = aheadRun && alone;
@@ -553,10 +553,14 @@
       // A clear teammate request is a strong tactical signal, even when the
       // receiver has a nearby marker; prefer a safe direct/bank lane over ignoring it.
       const requestedPass = bestPass && bestPass.requested
-        && bestPass.lane > 15 && bestPass.open > 38 && !bestPass.blocked;
+        && bestPass.lane > 8 && bestPass.open > 22 && !bestPass.blocked;
+      const safeAvailablePass = bestPass && own.length > 1
+        && bestPass.lane > 18 && bestPass.open > 34 && !bestPass.blocked
+        && bestPass.length > 48 && bestPass.length < 315;
       const passIsClearlyBetter = bestPass && (
         freeRunner || requestedFree || requestedPass || keeperDrawPass ||
-        (bestPass.score > 105 && bestPass.score > (bestShot ? bestShot.score + 8 : 0))
+        (safeAvailablePass && bestPass.score > 68
+          && (pressure > 72 || bestPass.forward > 52))
       );
       const shootNow = (soloShotWindow || (closeToGoal && strongShot))
         && !requestedPass && !keeperDrawPass
@@ -594,7 +598,7 @@
         reason = bestPass.requested
           ? "compañero pidió la pelota y tiene una opción razonablemente libre"
           : (freeRunner ? "compañero adelantado y sin marca: pase al espacio" : "pase con mejor valor que avanzar individualmente");
-      } else if (bestPass && bestPass.score > 88 && pressure < 100) {
+      } else if (safeAvailablePass && bestPass.score > 68) {
         aimPoint = bestPass.point;
         role = bestPass.kind === "bank-pass" ? "bank-passing" : "passing";
         reason = "conservar la posesión con una línea de pase útil";
@@ -690,7 +694,7 @@
         x: ball.x - aim.x * 31,
         y: ball.y - aim.y * 31
       };
-      if (playerBallDistance < 43 && alignment > 0.30) {
+      if (playerBallDistance < 48 && alignment > 0.18) {
         kick = true;
         target = { x: ball.x + aim.x * 95, y: ball.y + aim.y * 95 };
       } else {
