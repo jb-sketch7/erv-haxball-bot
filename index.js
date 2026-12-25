@@ -141,7 +141,8 @@ function keys(x,y,k){return(x<0?4:0)|(x>0?8:0)|(y<0?1:0)|(y>0?2:0)|(k?16:0)}
 
 // Use node-haxball's official extrapolator when available. It writes predicted
 // disc positions to .ext without advancing the live match.
-function sampleExactBallPath(r){
+let ballPathCache={at:0,samples:[]};
+function sampleExactBallPath(r,now){
  const samples=[];
  if(typeof r?.extrapolate!=='function')return samples;
  if(now-ballPathCache.at<90&&ballPathCache.samples.length>=2)return ballPathCache.samples;
@@ -156,6 +157,7 @@ function sampleExactBallPath(r){
   }catch(error){console.debug('ERV ball forecast:',error?.message||error)}
  }
  try{r.extrapolate(0)}catch(_){}
+ if(samples.length>=2)ballPathCache={at:now,samples};
  return samples;
 }
 
@@ -245,7 +247,7 @@ function think(r){
   return{x:x*scale,y:y*scale};
  };
  const ballV=estimateVelocity(ball,previousBall);velocities.set('ball',ballV);previousBall={pos:ball,at:now};
- const ballForecast=sampleExactBallPath(r);
+ const ballForecast=sampleExactBallPath(r,now);
  for(const p of players){if(!p?.disc)continue;const pos=point(p.disc);if(!pos)continue;const old=previousPlayers.get(p.id);velocities.set(p.id,estimateVelocity(pos,old));previousPlayers.set(p.id,{pos,at:now})}
  if(mode==='learn')observe(r,ball,players,velocities);
  if(!me||(team!==1&&team!==2)){role='spectator';r.setKeyState(0);return}
