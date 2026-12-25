@@ -118,10 +118,10 @@ fetch('/erv-policy.json',{cache:'no-store'}).then(response=>{
  if(!response.ok)throw new Error('HTTP '+response.status);
  return response.json();
 }).then(policy=>{
- if(policy.obs_dim!==16||!policy.trunk0||!policy.trunk2||!policy.head_x||!policy.head_y||!policy.head_k)
-  throw new Error('La política no coincide con DefaultObs 1v1.');
+ if(policy.obs_dim!==42||policy.obs_type!=='shared-nearest'||!policy.trunk0||!policy.trunk2||!policy.head_x||!policy.head_y||!policy.head_k)
+  throw new Error('La política compartida no coincide con la observación de equipo 42D.');
  neuralPolicy=policy;neuralPolicyStatus='ready';
- document.getElementById('analysis').textContent='Modelo neuronal preentrenado cargado: '+(policy.name||'ERV')+'. En 1v1 controla ataque y disputa; la táctica conserva la cobertura defensiva.';
+ document.getElementById('analysis').textContent='Modelo neuronal de equipo cargado: '+(policy.name||'ERV')+'. Lee hasta 3 compañeros y 3 rivales; sirve de 1v1 a 4v4.';
  updateLearningStats();
 }).catch(error=>{
  neuralPolicyStatus='unavailable';
@@ -212,27 +212,36 @@ function neuralAction(obs){
  const kick=argmax(linearLayer(h,neuralPolicy.head_k));
  return {dx:argmax(linearLayer(h,neuralPolicy.head_x))-1,dy:argmax(linearLayer(h,neuralPolicy.head_y))-1,kick:kick>=1};
 }
-function buildNeuralObservation(team,mine,mineVelocity,ball,ballVelocity,opponent){
+function buildNeuralObservation(team,selfId,mine,mineVelocity,ball,ballVelocity,players){
  const sx=team===1?1:-1;
- const px=Number(neuralPolicy.pos_coef?.[0])||1/420;
- const py=Number(neuralPolicy.pos_coef?.[1])||1/200;
+ const px=Number(neuralPolicy.pos_coef?.[0])||1/440;
+ const py=Number(neuralPolicy.pos_coef?.[1])||1/187;
  const goalX=Number(neuralPolicy.goal_x)||370;
  const targetX=sx*goalX;
- const ov=opponent.velocity||{x:0,y:0};
- // HaxballGym DefaultObs stores velocities per physics tick; estimates here are per second.
- const mv={x:mineVelocity.x/60,y:mineVelocity.y/60};
- const bv={x:ballVelocity.x/60,y:ballVelocity.y/60};
- const pv={x:ov.x/60,y:ov.y/60};
- return [
+ const velocity=v=>({x:(Number(v?.x)||0)/60*0.1,y:(Number(v?.y)||0)/60*0.1});
+ const selfV=velocity(mineVelocity),ballV=velocity(ballVelocity);
+ const obs=[
   sx*mine.x*px,mine.y*py,
-  sx*mv.x*0.1,mv.y*0.1,
+  sx*selfV.x,selfV.y,
   sx*(ball.x-mine.x)*px,(ball.y-mine.y)*py,
-  sx*bv.x*0.1,bv.y*0.1,
+  sx*ballV.x,ballV.y,
   sx*(targetX-mine.x)*px,-mine.y*py,
-  sx*(-targetX-mine.x)*px,-mine.y*py,
-  sx*(opponent.pos.x-mine.x)*px,(opponent.pos.y-mine.y)*py,
-  sx*pv.x*0.1,pv.y*0.1
+  sx*(-targetX-mine.x)*px,-mine.y*py
  ];
+ const others=Array.isArray(players)?players:[];
+ const mates=others.filter(p=>String(p.id)!==String(selfId)&&p.team===team&&p.pos)
+  .sort((a,b)=>dist(mine,a.pos)-dist(mine,b.pos)).slice(0,3);
+ const opponents=others.filter(p=>p.team!==team&&p.pos)
+  .sort((a,b)=>dist(mine,a.pos)-dist(mine,b.pos)).slice(0,3);
+ for(const group of [mates,opponents]){
+  for(let i=0;i<3;i++){
+   const p=group[i];
+   if(!p){obs.push(0,0,0,0,0);continue}
+   const v=velocity(p.velocity);
+   obs.push(sx*(p.pos.x-mine.x)*px,(p.pos.y-mine.y)*py,sx*v.x,v.y,1);
+  }
+ }
+ return obs;
 }
 function readFieldBounds(r){
  const candidates=[];
@@ -285,27 +294,26 @@ function think(r){
    players:tacticalPlayers,goalX:420,ballPredictions:ballForecast,passRequests:[...passRequests.values()].filter(q=>q.until>Date.now())
   });
   role=decision.role;
-  const oneVsOne=liveMates.length===0&&liveOpponents.length===1;
-  const defensiveOverride=decision.role.startsWith('1v1-')
-    || decision.role==='own-goal-save'||decision.role==='own-goal-clear'
-    || decision.role==='goal-cover'||decision.role==='supporting-save';
+  const emergencyOverride=decision.role==='own-goal-save'
+    ||decision.role==='own-goal-clear'||decision.role==='goal-cover'
+    ||decision.role==='supporting-save';
   let move,doKick;
-  if(oneVsOne&&neuralPolicy&&!defensiveOverride){
-   const opponentPos=point(liveOpponents[0].disc,false);
-   if(opponentPos){
-    if(ticks%8===0||!neuralLastAction.valid){
-     try{
-      neuralLastAction={...neuralAction(buildNeuralObservation(
-       team,mine,velocities.get(r.currentPlayerId)||{x:0,y:0},
-       ball,ballV,{pos:opponentPos,velocity:velocities.get(liveOpponents[0].id)||{x:0,y:0}}
-      )),valid:true};
-     }catch(error){neuralLastAction={dx:0,dy:0,kick:false,valid:false};console.warn('ERV neural inference:',error)}
+  if(neuralPolicy&&neuralPolicyStatus==='ready'&&!emergencyOverride){
+   if(ticks%4===0||!neuralLastAction.valid){
+    try{
+     neuralLastAction={...neuralAction(buildNeuralObservation(
+      team,r.currentPlayerId,mine,velocities.get(r.currentPlayerId)||{x:0,y:0},
+      ball,ballV,tacticalPlayers
+     )),valid:true};
+    }catch(error){
+     neuralLastAction={dx:0,dy:0,kick:false,valid:false};
+     console.warn('ERV team policy inference:',error);
     }
-    if(neuralLastAction.valid){
-     move={x:team===1?neuralLastAction.dx:-neuralLastAction.dx,y:neuralLastAction.dy};
-     doKick=neuralLastAction.kick;
-     role='neural-'+decision.role;
-    }
+   }
+   if(neuralLastAction.valid){
+    move={x:team===1?neuralLastAction.dx:-neuralLastAction.dx,y:neuralLastAction.dy};
+    doKick=neuralLastAction.kick;
+    role='team-ai-'+decision.role;
    }
   }
   if(!move){
