@@ -237,8 +237,9 @@ function buildNeuralObservation(team,selfId,mine,mineVelocity,ball,ballVelocity,
  ];
  const mates=others.filter(p=>String(p.id)!==String(selfId)&&p.team===team&&p.pos)
   .sort((a,b)=>dist(mine,a.pos)-dist(mine,b.pos)).slice(0,3);
- const opponents=others.filter(p=>p.team!==team&&p.pos)
-  .sort((a,b)=>dist(mine,a.pos)-dist(mine,b.pos)).slice(0,3);
+ const opponentTeam=team===1?2:1;
+ const opponents=others.filter(p=>p.team===opponentTeam&&p.pos)
+  .sort((a,b)=>dist(mine,a.pos)-dist(b.pos,mine)).slice(0,3);
  for(const group of [mates,opponents]){
   for(let i=0;i<3;i++){
    const p=group[i];
