@@ -25,6 +25,7 @@
     const ball = input.ball;
     const ballVelocity = input.ballVelocity || { x: 0, y: 0 };
     const players = Array.isArray(input.players) ? input.players : [];
+    const requestedIds = new Set((input.passRequests || []).filter(q => q && q.until > Date.now()).map(q => q.id));
     const attack = team === 1 ? 1 : -1;
     const goalX = Number(input.goalX) || 420;
     const ourGoal = { x: -attack * goalX, y: 0 };
@@ -60,7 +61,7 @@
     const closest = [...own, ...opponents].sort((a, b) =>
       dist(a.future || a.pos, ballFuture) - dist(b.future || b.pos, ballFuture)
     )[0];
-    const owner = closest && dist(closest.future || closest.pos, ballFuture) < 38 ? closest : null;
+    const owner = closest && dist(closest.future || closest.pos, ballFuture) < 44 ? closest : null;
     const oursHaveBall = Boolean(owner && owner.team === team);
     const theyHaveBall = Boolean(owner && owner.team !== team);
     const teammateHasBall = oursHaveBall && owner.id !== selfId;
@@ -109,10 +110,11 @@
         const length = dist(ballFuture, lead);
         const clear = laneClear(ballFuture, lead);
         const open = opponents.reduce((v, p) => Math.min(v, dist(p.future, lead)), Infinity);
+        const requested = requestedIds.has(mate.id);
         const score = forward * 0.30 + Math.min(clear, 150) * 0.62
-          + Math.min(open, 140) * 0.22 - length * 0.11;
-        return { lead, forward, length, clear, open, score };
-      }).filter(p => p.forward > 24 && p.length > 55 && p.length < 285
+          + Math.min(open, 140) * 0.22 - length * 0.11 + (requested ? 125 : 0);
+        return { lead, forward, length, clear, open, score, requested, receiverId: mate.id };
+      }).filter(p => (p.forward > 24 || p.requested) && p.length > 55 && p.length < 285
         && p.clear > 17 && p.open > 30).sort((a, b) => b.score - a.score);
 
       const shotOptions = [-34, -17, 0, 17, 34].map(y => ({ x: theirGoal.x, y }));
@@ -125,11 +127,11 @@
 
       const goalDistance = dist(ballFuture, theirGoal);
       const ownGoalDistance = dist(ballFuture, ourGoal);
-      const shouldShoot = goalDistance < 260 && shot && shot.clear > 25
-        && (pressure > 22 || goalDistance < 155);
+      const shouldShoot = goalDistance < 285 && shot && shot.clear > 19
+        && (pressure > 28 || goalDistance < 165);
       const pass = passes[0];
-      const shouldPass = pass && pass.score > 72
-        && (pressure < 108 || pass.score > 112) && !shouldShoot;
+      const shouldPass = pass && !shouldShoot && ((pass.requested && pass.clear > 22 && pass.open > 36)
+        || (pass.score > 72 && (pressure < 108 || pass.score > 112)));
 
       if (shouldShoot) {
         aimPoint = shot.point;
@@ -193,6 +195,7 @@
             y: ballFuture.y + ballVelocity.y * 0.10
           };
           role = dist(mine, threat.future) < 78 ? "bodying" : "pressing";
+          kick = dist(mine, ball) < 38 && dist(mine, threat.future) < 48;
         } else {
           target = ballFuture;
           role = "pressing";
