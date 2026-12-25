@@ -102,7 +102,6 @@ function registerPassRequest(id,message){
  for(const [pid,req] of passRequests)if(req.until<now)passRequests.delete(pid);
 }
 let neuralPolicy=null;
-let neuralPolicy=null;
 const learned={passes:0,completedPasses:0,dribbles:0,turnovers:0,observations:0};
 const previousPlayers=new Map();let previousBall=null,lastPossessor=null,lastDribbleAt=0,lastRemoteLoad=0;
 function updateLearningStats(){const rate=learned.passes?Math.round(learned.completedPasses/learned.passes*100):0;document.getElementById('samples').textContent=learned.observations+' observaciones · '+learned.passes+' pases ('+rate+'% completados) · '+learned.dribbles+' regates · '+learned.turnovers+' pérdidas · '+uploadedCount+' eventos en Neon'}
