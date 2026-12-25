@@ -144,7 +144,8 @@ function keys(x,y,k){return(x<0?4:0)|(x>0?8:0)|(y<0?1:0)|(y>0?2:0)|(k?16:0)}
 function sampleExactBallPath(r){
  const samples=[];
  if(typeof r?.extrapolate!=='function')return samples;
- for(const ms of [70,130,210,310,450]){
+ if(now-ballPathCache.at<90&&ballPathCache.samples.length>=2)return ballPathCache.samples;
+ for(const ms of [100,260,500]){
   try{
    const projected=r.extrapolate(ms);
    const projectedDisc=projected?.gameState?.physicsState?.discs?.[0]
@@ -189,7 +190,7 @@ function smoothSteer(mine,target,velocity,roleName,now){
   return{x:0,y:0};
  }
  const n=distance>0.001?{x:dx/distance,y:dy/distance}:{x:0,y:0};
- const desiredSpeed=Math.min(178,Math.sqrt(2*920*Math.max(0,distance-10)));
+ const desiredSpeed=Math.min(155,Math.sqrt(2*390*Math.max(0,distance-10)));
  const desired={x:n.x*desiredSpeed,y:n.y*desiredSpeed};
  // PD-style steering: accelerate toward the waypoint, counter-steer to brake.
  let fx=desired.x-velocity.x*0.92;
@@ -233,8 +234,7 @@ function neuralAction(obs){
 }
 function think(r){
  ticks++;
- try{r.extrapolate?.(0)}catch(_){}
- const me=r.currentPlayer,team=teamId(me),ball=point(r.getBall?.(true)||r.getBall?.()),players=Array.isArray(r.state?.players)?r.state.players:[],now=Date.now();
+  const me=r.currentPlayer,team=teamId(me),ball=point(r.getBall?.(true)||r.getBall?.()),players=Array.isArray(r.state?.players)?r.state.players:[],now=Date.now();
  if(!ball){r.setKeyState(0);return}
  const velocities=new Map();
  const estimateVelocity=(pos,old)=>{
