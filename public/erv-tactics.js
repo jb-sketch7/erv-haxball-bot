@@ -196,8 +196,8 @@
 
     const attack = team === 1 ? 1 : -1;
     const field = { x: 418, y: 187 };
-    const ourGoal = { x: -attack * 420, y: 0 };
-    const theirGoal = { x: attack * 420, y: 0 };
+    const ourGoal = { x: -attack * activeBounds.halfX, y: 0 };
+    const theirGoal = { x: attack * activeBounds.halfX, y: 0 };
     const ballSamples = Array.isArray(input.ballPredictions) ? input.ballPredictions : [];
     const ballAt = makeBallPredictor(ball, ballVelocity, ballSamples);
     const ballNow = ballAt(0.08);
@@ -349,23 +349,30 @@
     };
 
     function chooseSupportSpot(supportRank) {
-      const lanes = [-1, 1, 0, -0.55, 0.55, -1.35, 1.35];
-      let best = null;
-      for (const lane of lanes) {
-        const x = boundX(ballSoon.x + attack * (95 + supportRank * 18), 70);
-        const y = boundY(ballSoon.y + lane * (62 + (supportRank % 2) * 25), 28);
-        const spot = { x, y };
+      const slots = [
+        { forward: 92, lateral: -0.82 },
+        { forward: 28, lateral: 0.92 },
+        { forward: -72, lateral: -0.95 },
+        { forward: -118, lateral: 0.95 }
+      ];
+      const slot = slots[Math.min(Math.max(0, supportRank - 1), slots.length - 1)];
+      const baseX = ballSoon.x + attack * slot.forward;
+      const baseY = ballSoon.y + slot.lateral * Math.min(105, activeBounds.halfY * 0.58);
+      const candidates = [];
+      for (const dx of [-34, 0, 34]) for (const dy of [-30, 0, 30]) {
+        const spot = { x: boundX(baseX + attack * dx, 24), y: boundY(baseY + dy, 22) };
         const opponentSpace = closestDistance(opponents, spot, 0.28);
         const teammateSpace = own.filter(p => p.id !== selfId).reduce((m, p) =>
-          Math.min(m, dist(predictPlayer(p, 0.28), spot)), 180);
-        const forward = (x - ballSoon.x) * attack;
-        const crowdPenalty = teammateSpace < 48 ? (48 - teammateSpace) * 1.4 : 0;
-        const score = Math.min(opponentSpace, 180) * 0.9
-          + Math.min(teammateSpace, 180) * 0.45
-          + Math.min(forward, 175) * 0.5 - crowdPenalty;
-        if (!best || score > best.score) best = { spot, score };
+          Math.min(m, dist(predictPlayer(p, 0.28), spot)), 240);
+        const forward = (spot.x - ballSoon.x) * attack;
+        const score = Math.min(opponentSpace, 180) * 0.8
+          + Math.min(teammateSpace, 220) * 1.05
+          + Math.min(forward, 125) * 0.22
+          - (teammateSpace < 72 ? (72 - teammateSpace) * 2.1 : 0);
+        candidates.push({ spot, score });
       }
-      return best ? best.spot : { x: boundX(ballSoon.x + attack * 110, 55), y: boundY(ballSoon.y + 70, 25) };
+      candidates.sort((a,b) => b.score-a.score);
+      return candidates[0]?.spot || {x:boundX(baseX,25),y:boundY(baseY,22)};
     }
 
     function passCandidates() {
@@ -566,12 +573,12 @@
       const requestedPass = bestPass && bestPass.requested
         && bestPass.lane > 8 && bestPass.open > 22 && !bestPass.blocked;
       const safeAvailablePass = bestPass && own.length > 1
-        && bestPass.lane > 18 && bestPass.open > 34 && !bestPass.blocked
-        && bestPass.length > 48 && bestPass.length < 315;
+        && bestPass.lane > 12 && bestPass.open > 26 && !bestPass.blocked
+        && bestPass.length > 42 && bestPass.length < 360;
       const passIsClearlyBetter = bestPass && (
         freeRunner || requestedFree || requestedPass || keeperDrawPass ||
-        (safeAvailablePass && bestPass.score > 68
-          && (pressure > 72 || bestPass.forward > 52))
+        (safeAvailablePass && bestPass.score > 48
+          && (pressure > 48 || bestPass.forward > 24 || bestPass.open > 82))
       );
       const shootNow = (soloShotWindow || (closeToGoal && strongShot))
         && !requestedPass && !keeperDrawPass
@@ -609,7 +616,7 @@
         reason = bestPass.requested
           ? "compañero pidió la pelota y tiene una opción razonablemente libre"
           : (freeRunner ? "compañero adelantado y sin marca: pase al espacio" : "pase con mejor valor que avanzar individualmente");
-      } else if (safeAvailablePass && bestPass.score > 68) {
+      } else if (safeAvailablePass && bestPass.score > 48) {
         aimPoint = bestPass.point;
         role = bestPass.kind === "bank-pass" ? "bank-passing" : "passing";
         reason = "conservar la posesión con una línea de pase útil";
