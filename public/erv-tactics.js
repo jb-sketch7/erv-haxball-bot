@@ -675,6 +675,13 @@
         dribbleOptions.sort((a, b) => b.score - a.score);
         const bestCarry = dribbleOptions[0];
 
+        let bestSelfPass = null;
+        const nearestDefender = opponents.reduce((best,o) =>
+          Math.min(best,dist(o.pos,ballSoon)),Infinity);
+        const frontDefenderDistance = opponents.reduce((best,o) => {
+          const forward=(o.pos.x-ballSoon.x)*attack;
+          return forward>-8&&forward<125?Math.min(best,dist(o.pos,ballSoon)):best;
+        },Infinity);
         // 1v1 skill layer inspired by HaxballGym's self-play approach:
         // evaluate deceptive lateral exits against the defender's predicted
         // movement, instead of always selecting the straightest carry.
@@ -717,14 +724,6 @@
             }
           }
         }
-
-        let bestSelfPass = null;
-        const nearestDefender = opponents.reduce((best,o) =>
-          Math.min(best,dist(o.pos,ballSoon)),Infinity);
-        const frontDefenderDistance = opponents.reduce((best,o) => {
-          const forward=(o.pos.x-ballSoon.x)*attack;
-          return forward>-8&&forward<125?Math.min(best,dist(o.pos,ballSoon)):best;
-        },Infinity);
         // In 1v1, release a controlled diagonal self-pass when the defender
         // steps into the forward lane instead of repeatedly touching into them.
         if (frontDefenderDistance < 105 && (own.length === 1 || pressure < 92)) {
