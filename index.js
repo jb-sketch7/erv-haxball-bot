@@ -54,7 +54,7 @@ label{display:block;font-size:13px;color:#c6d2eb;margin:17px 0 7px}input{width:1
 <button id="join" type="submit">Entrar a la sala</button><button id="stop" type="button">Desconectar</button>
 </form>
 <div class="status" id="status">Listo. Usá únicamente salas propias, privadas o con permiso del anfitrión.</div>
-<section class="training" id="trainingCenter"><h2>Modelo neuronal y experiencias</h2><label for="mode">Modo de ERV</label><select id="mode"><option value="learn" selected>Jugar y registrar partidas</option><option value="play">Jugar sin registrar</option></select><div class="metrics" id="samples">Cargando conocimientos...</div><div class="metrics" id="analysis">ERV usará sus conocimientos guardados para decidir.</div><div class="hint">El modelo neuronal preentrenado controla el ataque en 1v1; la defensa mantiene una capa táctica para proteger el arco. GitHub Actions ejecuta ajustes PPO por autojuego cada 12 horas y publica el modelo elegido tras compararlo con versiones anteriores. Neon guarda experiencias de las partidas, pero esos registros no actualizan por sí solos los pesos.</div></section><section class="training"><h2>País de ERV</h2><label for="countrySelect">País seleccionado</label><select id="countrySelect"></select><div class="country-current" id="countryCurrent">🇦🇷 Argentina</div><div class="country-note" id="countryNote">La bandera se envía a HaxBall como código de país de dos letras. Si ERV ya está conectado, desconectalo y volvé a entrar para aplicar el cambio.</div></section><section class="training"><h2>Chat de HaxBall</h2><label for="chatMessage">Mensaje para enviar en la sala</label><input id="chatMessage" maxlength="200" placeholder="Escribí lo que querés que diga ERV..." autocomplete="off"><button id="sendChat" type="button">Enviar al chat</button><div class="hint" id="chatStatus">Conectá ERV a una sala para poder enviar mensajes.</div></section><div class="hint">ERV ahora conecta desde este navegador. Mantené esta pestaña abierta mientras juega. Si la cerrás, el bot se desconecta.</div>
+<section class="training" id="trainingCenter"><h2>Modelo neuronal y experiencias</h2><label for="mode">Modo de ERV</label><select id="mode"><option value="learn" selected>Jugar y registrar partidas</option><option value="play">Jugar sin registrar</option></select><div class="metrics" id="samples">Cargando conocimientos...</div><div class="metrics" id="analysis">ERV usará sus conocimientos guardados para decidir.</div><div class="hint">ERV combina una política neuronal con observación de compañeros y rivales, y una capa táctica de emergencia para proteger el arco. El entrenamiento PPO busca cooperación mediante autojuego 3v3 y selección de modelos por partidos; Neon conserva el historial de partidas, no entrena pesos por sí solo.</div></section><section class="training"><h2>País de ERV</h2><label for="countrySelect">País seleccionado</label><select id="countrySelect"></select><div class="country-current" id="countryCurrent">🇦🇷 Argentina</div><div class="country-note" id="countryNote">La bandera se envía a HaxBall como código de país de dos letras. Si ERV ya está conectado, desconectalo y volvé a entrar para aplicar el cambio.</div></section><section class="training"><h2>Chat de HaxBall</h2><label for="chatMessage">Mensaje para enviar en la sala</label><input id="chatMessage" maxlength="200" placeholder="Escribí lo que querés que diga ERV..." autocomplete="off"><button id="sendChat" type="button">Enviar al chat</button><div class="hint" id="chatStatus">Conectá ERV a una sala para poder enviar mensajes.</div></section><div class="hint">ERV ahora conecta desde este navegador. Mantené esta pestaña abierta mientras juega. Si la cerrás, el bot se desconecta.</div>
 </main>
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/json5.min.js"></script>
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/pako-jszip.min.js"></script>
@@ -118,10 +118,12 @@ fetch('/erv-policy.json',{cache:'no-store'}).then(response=>{
  if(!response.ok)throw new Error('HTTP '+response.status);
  return response.json();
 }).then(policy=>{
- if(policy.obs_dim!==42||policy.obs_type!=='shared-nearest'||!policy.trunk0||!policy.trunk2||!policy.head_x||!policy.head_y||!policy.head_k)
-  throw new Error('La política compartida no coincide con la observación de equipo 42D.');
+ if(![16,42].includes(policy.obs_dim)||(policy.obs_dim===42&&policy.obs_type!=='shared-nearest')||!policy.trunk0||!policy.trunk2||!policy.head_x||!policy.head_y||!policy.head_k)
+  throw new Error('La política no coincide con las observaciones compatibles de ERV.');
  neuralPolicy=policy;neuralPolicyStatus='ready';
- document.getElementById('analysis').textContent='Modelo neuronal de equipo cargado: '+(policy.name||'ERV')+'. Lee hasta 3 compañeros y 3 rivales; sirve de 1v1 a 4v4.';
+ document.getElementById('analysis').textContent=policy.obs_dim===42
+  ?'Modelo neuronal de equipo cargado: '+(policy.name||'ERV')+'. Lee hasta 3 compañeros y 3 rivales; sirve de 1v1 a 4v4.'
+  :'Modelo neuronal 1v1 cargado mientras se entrena el modelo compartido.';
  updateLearningStats();
 }).catch(error=>{
  neuralPolicyStatus='unavailable';
@@ -213,22 +215,26 @@ function neuralAction(obs){
  return {dx:argmax(linearLayer(h,neuralPolicy.head_x))-1,dy:argmax(linearLayer(h,neuralPolicy.head_y))-1,kick:kick>=1};
 }
 function buildNeuralObservation(team,selfId,mine,mineVelocity,ball,ballVelocity,players){
- const sx=team===1?1:-1;
- const px=Number(neuralPolicy.pos_coef?.[0])||1/440;
- const py=Number(neuralPolicy.pos_coef?.[1])||1/187;
- const goalX=Number(neuralPolicy.goal_x)||370;
- const targetX=sx*goalX;
+ const sx=team===1?1:-1,px=Number(neuralPolicy.pos_coef?.[0])||1/440,py=Number(neuralPolicy.pos_coef?.[1])||1/187;
+ const goalX=Number(neuralPolicy.goal_x)||370,targetX=sx*goalX;
  const velocity=v=>({x:(Number(v?.x)||0)/60*0.1,y:(Number(v?.y)||0)/60*0.1});
  const selfV=velocity(mineVelocity),ballV=velocity(ballVelocity);
- const obs=[
-  sx*mine.x*px,mine.y*py,
-  sx*selfV.x,selfV.y,
-  sx*(ball.x-mine.x)*px,(ball.y-mine.y)*py,
-  sx*ballV.x,ballV.y,
-  sx*(targetX-mine.x)*px,-mine.y*py,
-  sx*(-targetX-mine.x)*px,-mine.y*py
- ];
  const others=Array.isArray(players)?players:[];
+ if(neuralPolicy.obs_dim===16){
+  const opp=others.filter(p=>p.team!==team&&p.pos).sort((a,b)=>dist(mine,a.pos)-dist(mine,b.pos))[0];
+  const pos=opp?.pos||{x:0,y:0},v=velocity(opp?.velocity);
+  return [
+   sx*mine.x*px,mine.y*py,sx*selfV.x,selfV.y,
+   sx*(ball.x-mine.x)*px,(ball.y-mine.y)*py,sx*ballV.x,ballV.y,
+   sx*(targetX-mine.x)*px,-mine.y*py,sx*(-targetX-mine.x)*px,-mine.y*py,
+   sx*(pos.x-mine.x)*px,(pos.y-mine.y)*py,sx*v.x,v.y
+  ];
+ }
+ const obs=[
+  sx*mine.x*px,mine.y*py,sx*selfV.x,selfV.y,
+  sx*(ball.x-mine.x)*px,(ball.y-mine.y)*py,sx*ballV.x,ballV.y,
+  sx*(targetX-mine.x)*px,-mine.y*py,sx*(-targetX-mine.x)*px,-mine.y*py
+ ];
  const mates=others.filter(p=>String(p.id)!==String(selfId)&&p.team===team&&p.pos)
   .sort((a,b)=>dist(mine,a.pos)-dist(mine,b.pos)).slice(0,3);
  const opponents=others.filter(p=>p.team!==team&&p.pos)
@@ -298,7 +304,8 @@ function think(r){
     ||decision.role==='own-goal-clear'||decision.role==='goal-cover'
     ||decision.role==='supporting-save';
   let move,doKick;
-  if(neuralPolicy&&neuralPolicyStatus==='ready'&&!emergencyOverride){
+  const legacyPolicyCanPlay=neuralPolicy?.obs_dim===16&&liveMates.length===0&&liveOpponents.length===1;
+  if(neuralPolicy&&neuralPolicyStatus==='ready'&&!emergencyOverride&&(neuralPolicy.obs_dim===42||legacyPolicyCanPlay)){
    if(ticks%4===0||!neuralLastAction.valid){
     try{
      neuralLastAction={...neuralAction(buildNeuralObservation(
