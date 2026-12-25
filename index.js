@@ -187,7 +187,7 @@ function think(r){
  const opponentTeam=team===1?2:1;
  const liveMates=players.filter(p=>p&&p.id!==r.currentPlayerId&&teamId(p)===team&&point(p.disc));
  const liveOpponents=players.filter(p=>p&&teamId(p)===opponentTeam&&point(p.disc));
- if(neuralPolicy&&liveMates.length===0&&liveOpponents.length===1){
+ if(false && neuralPolicy&&liveMates.length===0&&liveOpponents.length===1){
   const ballDisc=r.getBall?.(true)||r.getBall?.();
   const selfDisc=me.disc?.ext||me.disc;
   const oppPlayer=liveOpponents[0],oppDisc=oppPlayer.disc?.ext||oppPlayer.disc;
