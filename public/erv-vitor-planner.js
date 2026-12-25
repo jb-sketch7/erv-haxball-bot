@@ -80,24 +80,45 @@
   return v;
  }
  function plan(state,g,prev){
-  const root=clone(state);let best=null;
+  // 9 x 9 x 9 = 729 complete movement sequences per candidate first action.
+  // Evaluate the first kick option separately, yielding up to 1,458 plans.
+  const root=clone(state);let best=null,examined=0;
+  const goalValue=s=>{
+   const goalGap=Math.hypot(g.goalX-s.ball.x,s.ball.y);
+   const control=Math.hypot(s.ball.x-s.me.x,s.ball.y-s.me.y);
+   const progress=s.ball.x-root.ball.x;
+   const shot=shotValue(s.ball,s.opps,g);
+   return evaluate(s,g,root)+Math.max(0,root.ball.x<g.goalX?g.goalX-goalGap:0)*0.34
+    +progress*0.48-Math.max(0,control-(s.me.r+s.ball.r+5))*2.1
+    +W.shot*shot;
+  };
   for(const kick of [false,true])for(const [dx,dy] of DIRS){
-   const s=clone(root);
-   for(let t=0;t<W.plyA;t++)step(s,dx,dy,kick,g);
-   if(kick&&!s.kicked)continue;
-   let val,shot=0;
-   if(s.kicked){
-    shot=shotValue(s.ball,state.opps,g);
-    const s2=clone(s);for(let t=0;t<W.plyB;t++)step(s2,dx,dy,false,g);
-    val=evaluate(s2,g,root)+W.shot*shot;
-   }else{
-    val=-Infinity;
-    for(const [ex,ey] of DIRS){const s2=clone(s);for(let t=0;t<W.plyB;t++)step(s2,ex,ey,false,g);val=Math.max(val,evaluate(s2,g,root))}
+   const first=clone(root);
+   for(let t=0;t<4;t++)step(first,dx,dy,kick,g);
+   if(kick&&!first.kicked)continue;
+   let firstBest=-Infinity;
+   for(const [ex,ey] of DIRS){
+    const second=clone(first);
+    for(let t=0;t<4;t++)step(second,ex,ey,false,g);
+    for(const [fx,fy] of DIRS){
+     const third=clone(second);
+     for(let t=0;t<4;t++)step(third,fx,fy,false,g);
+     examined++;
+     let val=goalValue(third);
+     // Reward a clear forward lane and penalize ending in a dead corner.
+     const forwardLane=third.ball.x-root.ball.x;
+     val+=Math.min(100,Math.max(-80,forwardLane))*0.22;
+     const wallMargin=g.fieldY-Math.abs(third.ball.y);
+     if(wallMargin<22)val-=((22-wallMargin)*2.4);
+     if(val>firstBest)firstBest=val;
+    }
    }
+   let val=firstBest;
    if(dx!==prev.x||dy!==prev.y)val-=W.keep;
    if((prev.x&&dx===-prev.x)||(prev.y&&dy===-prev.y))val-=W.reverse;
-   if(!best||val>best.score)best={dirX:dx,dirY:dy,kick,score:val,shot};
+   if(!best||val>best.score)best={dirX:dx,dirY:dy,kick,score:val,shot:shotValue(first.ball,root.opps,g),examined};
   }
+  if(best)best.examined=examined;
   return best;
  }
  function decide(input){
