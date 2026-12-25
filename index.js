@@ -196,6 +196,26 @@ function neuralAction(obs){
  const kick=argmax(linearLayer(h,neuralPolicy.head_k));
  return {dx:argmax(linearLayer(h,neuralPolicy.head_x))-1,dy:argmax(linearLayer(h,neuralPolicy.head_y))-1,kick:kick>=1};
 }
+function readFieldBounds(r){
+ const candidates=[];
+ for(const get of [()=>r?.getStadium?.(),()=>r?.getCurrentStadium?.(),()=>r?.stadium,()=>r?.state?.stadium,()=>r?.state?.gameState?.stadium]){
+  try{const value=get();if(value&&typeof value==='object')candidates.push(value)}catch(_){}
+ }
+ for(const stadium of candidates){
+  const pts=[];
+  const add=p=>{if(!p)return;const x=Array.isArray(p)?Number(p[0]):Number(p.x),y=Array.isArray(p)?Number(p[1]):Number(p.y);if(Number.isFinite(x)&&Number.isFinite(y))pts.push({x,y})};
+  for(const key of ['vertexes','vertices','discs','goals','segments']){
+   const arr=stadium[key];if(!Array.isArray(arr))continue;
+   for(const item of arr){if(key==='segments'){add(item?.v0);add(item?.v1);add(item?.p0);add(item?.p1)}else add(item)}
+  }
+  let halfX=pts.length?Math.max(...pts.map(p=>Math.abs(p.x))):0;
+  let halfY=pts.length?Math.max(...pts.map(p=>Math.abs(p.y))):0;
+  halfX=Math.max(halfX,Number(stadium.width)||0);
+  halfY=Math.max(halfY,Number(stadium.height)||0);
+  if(halfX>=150&&halfY>=75)return{halfX:Math.min(halfX,1400),halfY:Math.min(halfY,700),goalHalf:43};
+ }
+ return{halfX:420,halfY:187,goalHalf:43};
+}
 function think(r){
  ticks++;
   const me=r.currentPlayer,team=teamId(me),ball=point(r.getBall?.(),false),players=Array.isArray(r.state?.players)?r.state.players:[],now=Date.now();
@@ -222,7 +242,7 @@ function think(r){
    id:p.id,team:teamId(p),pos:point(p.disc,false),velocity:velocities.get(p.id)||{x:0,y:0}
   })).filter(p=>p.pos);
   const decision=window.ERVTactics.decide({
-   team,selfId:r.currentPlayerId,mine,ball,ballVelocity:ballV,
+   team,selfId:r.currentPlayerId,mine,ball,fieldBounds:readFieldBounds(r),ballVelocity:ballV,
    mineVelocity:velocities.get(r.currentPlayerId)||{x:0,y:0},
    players:tacticalPlayers,goalX:420,ballPredictions:ballForecast,passRequests:[...passRequests.values()].filter(q=>q.until>Date.now())
   });
