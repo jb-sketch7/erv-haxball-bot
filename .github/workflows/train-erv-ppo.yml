@@ -39,9 +39,19 @@ jobs:
           uv python install 3.12
           uv sync
           mkdir -p models/ckpts
-          cp models/model.pt models/ckpts/it0.pt
-          # src/select.py shadows Python's standard-library select module during torch imports.
+          # Rename the selector so it cannot shadow Python's stdlib select module.
           mv src/select.py src/select_ckpts.py
+          # Train with a fixed-size, nearest-player team observation for 1v1 through 4v4.
+          python - <<'PY'
+          from pathlib import Path
+          p = Path("$RUNNER_TEMP/haxballgym/haxballgym/haxballgym/env.py")
+          s = p.read_text()
+          s = s.replace("from .obs import DefaultObs, ObsBuilder", "from .obs import DefaultObs, SharedObs, ObsBuilder")
+          if "obs_builder=DefaultObs()" not in s:
+              raise SystemExit("Could not locate default observation builder")
+          s = s.replace("obs_builder=DefaultObs()", "obs_builder=SharedObs(k_team=3, k_opp=3, pos_coef='auto')", 1)
+          p.write_text(s)
+          PY
 
       - name: Fine-tune the pretrained policy with PPO self-play
         working-directory: ${{ runner.temp }}/wazbot
@@ -52,36 +62,104 @@ jobs:
           from pathlib import Path
           p = Path("src/train.py")
           s = p.read_text()
-          old = "    model = Policy(obs_dim, n_acts).to(dev)\n"
-          new = old + """    # Start from the shipped pretrained policy instead of random weights.
-              import os
-              init_path = Path(os.environ["ERV_INIT_MODEL"])
-              model.load_state_dict(torch.load(init_path, map_location=dev, weights_only=True))
-              print(f"Fine-tuning pretrained ERV policy: {init_path}")
+          # Team-shared reward: cooperation is learned through team credit assignment,
+          # not a scripted pass sequence or fixed player roles.
+          python - <<'PY'
+          from pathlib import Path
+          p = Path("src/train.py")
+          s = p.read_text()
+          marker = "    env = make_default_env(args.envs, args.red, args.blue, tick_skip=args.tick_skip, stadium=args.stadium)\n"
+          insert = marker + """    from haxballgym import (
+                  CombinedReward, TeamSpiritReward, VelocityPlayerToBall,
+                  VelocityBallToGoal, GoalReward, DistanceWeightedAlignment, CrowdingPenalty
+              )
+              env.reward_fn = TeamSpiritReward(
+                  CombinedReward(
+                      (VelocityPlayerToBall(), 0.35),
+                      (VelocityBallToGoal(), 0.75),
+                      (GoalReward(), 6.0),
+                      (DistanceWeightedAlignment(defense=0.55, offense=0.45), 0.35),
+                      (CrowdingPenalty(crowd_dist=90.0), 0.08),
+                  ),
+                  selflessness=0.45,
+              )
           """
-          if old not in s:
-              raise SystemExit("Could not locate model initialization in WazBot train.py")
-          p.write_text(s.replace(old, new, 1))
+          if marker not in s:
+              raise SystemExit("Could not locate environment construction")
+          p.write_text(s.replace(marker, insert, 1))
           PY
-          uv run src/train.py --iters 1600 --envs 128 --red 1 --blue 1 --device cpu --save-every 200
+          uv run src/train.py --iters 1600 --envs 96 --red 3 --blue 3 --device cpu --save-every 200
 
       - name: Select strongest checkpoint head-to-head
         working-directory: ${{ runner.temp }}/wazbot
-        run: uv run src/select_ckpts.py
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p = Path("src/select_ckpts.py")
+          s = p.read_text()
+          old = """    env = make_default_env(n_envs, 1, 1)
+              obs = env.reset()
+              od = obs.shape[-1]
+              ag = bg = 0
+              for _ in range(steps):
+                  ra = a.act(torch.as_tensor(obs[:, 0:1].reshape(-1, od), dtype=torch.float32)).numpy()
+                  rb = b.act(torch.as_tensor(obs[:, 1:2].reshape(-1, od), dtype=torch.float32)).numpy()
+                  obs, rew, term, trunc = env.step(np.stack([ra, rb], axis=1).reshape(n_envs, 2, 3))
+          """
+          new = """    env = make_default_env(n_envs, 3, 3)
+              obs = env.reset()
+              od = obs.shape[-1]
+              ag = bg = 0
+              for _ in range(steps):
+                  ra = a.act(torch.as_tensor(obs[:, :3].reshape(-1, od), dtype=torch.float32)).numpy().reshape(n_envs, 3, 3)
+                  rb = b.act(torch.as_tensor(obs[:, 3:].reshape(-1, od), dtype=torch.float32)).numpy().reshape(n_envs, 3, 3)
+                  obs, rew, term, trunc = env.step(np.concatenate([ra, rb], axis=1))
+          """
+          if old not in s:
+              raise SystemExit("Could not locate 1v1 checkpoint evaluator")
+          p.write_text(s.replace(old, new, 1))
+          PY
+          uv run src/select_ckpts.py
 
       - name: Export the selected neural policy for the live browser bot
         working-directory: ${{ runner.temp }}/wazbot
         run: |
           mkdir -p "$RUNNER_TEMP/haxballgym/rl/checkpoints"
           cp "$RUNNER_TEMP/wazbot/models/model.pt" "$RUNNER_TEMP/haxballgym/rl/checkpoints/model.pt"
-          uv run python "$RUNNER_TEMP/haxballgym/headless-bot/export_policy.py" rl/checkpoints/model.pt
-          cp "$RUNNER_TEMP/haxballgym/headless-bot/policy.json" "$GITHUB_WORKSPACE/public/erv-policy.json"
           python - <<'PY'
           import json
-          p = json.load(open("public/erv-policy.json"))
-          print("ERV model ready:", p.get("name"), "obs_dim:", p.get("obs_dim"), "stadium:", p.get("stadium_name"))
-          if p.get("obs_dim") != 16:
-              raise SystemExit("Exported policy is not compatible with the current 1v1 runtime")
+          from pathlib import Path
+          import torch
+          from haxballgym import TransitionEngine, SharedObs
+          root = Path("$RUNNER_TEMP/haxballgym")
+          ckpt = Path("$RUNNER_TEMP/wazbot/models/model.pt")
+          sd = torch.load(ckpt, map_location="cpu", weights_only=True)
+          engine = TransitionEngine(1, 3, 3)
+          obs_builder = SharedObs(k_team=3, k_opp=3, pos_coef="auto")
+          obs_builder.reset(engine.snapshot())
+          goal_x = float(max(abs(engine._goal_p0[:, 0]).max(), abs(engine._goal_p1[:, 0]).max()))
+          def mat(key):
+              return {"w": sd[key + ".weight"].tolist(), "b": sd[key + ".bias"].tolist()}
+          policy = {
+              "obs_dim": int(sd["trunk.0.weight"].shape[1]),
+              "name": "ERV-3v3-Shared",
+              "stadium_name": "classic",
+              "obs_type": "shared-nearest-3v3",
+              "team_slots": 3,
+              "opponent_slots": 3,
+              "pos_coef": obs_builder.pos_coef.tolist(),
+              "goal_x": goal_x,
+              "stadium_hbs": None,
+              "trunk0": mat("trunk.0"),
+              "trunk2": mat("trunk.2"),
+              "head_x": mat("head_x"),
+              "head_y": mat("head_y"),
+              "head_k": mat("head_k"),
+          }
+          if policy["obs_dim"] != 42:
+              raise SystemExit(f"Expected 42 shared observations, got {policy['obs_dim']}")
+          Path("$GITHUB_WORKSPACE/public/erv-policy.json").write_text(json.dumps(policy))
+          print("Exported team policy:", policy["name"], "obs_dim:", policy["obs_dim"], "goal_x:", goal_x)
           PY
 
       - name: Commit policy only when it changed
