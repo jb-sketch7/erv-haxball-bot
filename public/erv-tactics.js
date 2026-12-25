@@ -394,18 +394,28 @@
         const alone = open > 78;
         const aheadRun = forward > 58;
         const unmarkedRunner = aheadRun && alone;
+        const receiverVelocity = safeVelocity(mate.velocity);
+        const forwardRun = clamp(receiverVelocity.x * attack, -180, 260);
+        const lateralRun = Math.abs(receiverVelocity.y);
+        const arrivalSpace = closestDistance(opponents, predictPlayer(mate, flight + 0.18), flight + 0.18);
+        const runIntoSpace = forwardRun > 28 && arrivalSpace > 72;
         const requestBonus = requested ? (alone ? 150 : 75) : 0;
         const forwardBonus = clamp(forward, -70, 210) * 0.42;
         const spaceBonus = Math.min(open, 180) * 0.72;
         const laneBonus = Math.min(directLane.minimum, 115) * 0.82;
+        const runBonus = clamp(forwardRun, -100, 180) * 0.30
+          + (runIntoSpace ? 52 : 0) - Math.min(lateralRun, 180) * 0.08;
+        const arrivalBonus = Math.min(arrivalSpace, 190) * 0.24;
         const distancePenalty = length * 0.12;
         const blockedPenalty = directLane.blocked ? 58 : 0;
-        const score = forwardBonus + spaceBonus + laneBonus + requestBonus
-          - distancePenalty - blockedPenalty + (unmarkedRunner ? 95 : 0);
+        const score = forwardBonus + spaceBonus + laneBonus + runBonus
+          + arrivalBonus + requestBonus - distancePenalty - blockedPenalty
+          + (unmarkedRunner ? 95 : 0);
         results.push({
           kind: "pass", receiverId: mate.id, point: receive, forward, length,
           lane: directLane.minimum, open, requested, alone, unmarkedRunner,
-          score, flight, blocked: directLane.blocked
+          score, flight, blocked: directLane.blocked,
+          forwardRun, arrivalSpace, runIntoSpace
         });
 
         // A bank pass off the upper/lower wall is considered when the direct
