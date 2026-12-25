@@ -830,8 +830,22 @@
         y: ball.y - aim.y * 31
       };
       if (playerBallDistance < 48 && alignment > 0.18) {
-        kick = true;
-        target = { x: ball.x + aim.x * 95, y: ball.y + aim.y * 95 };
+        // Do not blindly kick the ball into a defender while trying to dribble.
+        // High-value shots/passes are already scored separately; ordinary
+        // carries require a genuinely open lane and a little separation.
+        const kickFlight = clamp(dist(ball, aimPoint) / 610, 0.12, 0.65);
+        const kickLane = laneSafety(ball, aimPoint, kickFlight, opponents, ballAt);
+        const nearestPressure = closestDistance(opponents, ball, 0.12);
+        const deliberateKick = role === "shooting" || role === "passing"
+          || role === "bank-passing" || role === "danger-pass";
+        if (deliberateKick || (!kickLane.blocked && kickLane.minimum > 38
+          && nearestPressure > 42)) {
+          kick = true;
+          target = { x: ball.x + aim.x * 95, y: ball.y + aim.y * 95 };
+        } else {
+          kick = false;
+          target = behindBall;
+        }
       } else {
         target = behindBall;
         if (playerBallDistance > 95) {
@@ -867,7 +881,13 @@
         const immediateThreat = shotRange && (attackerFacingGoal || attackerBallGap < 42);
         const myBallDistance = dist(mine, ballSoon);
         const ballLoose = attackerBallGap > 38;
-        const canWinBall = myBallDistance < 112 && (ballLoose || attackerBallGap > 30);
+        // In 1v1, protecting the direct route to goal takes priority over
+        // chasing a ball that is still controlled near our goal. Only step
+        // out when the attacker is farther away or the ball is clearly loose.
+        const emergencyLooseRecovery = ballLoose && myBallDistance < 48;
+        const canWinBall = emergencyLooseRecovery
+          || (attackerGoalDistance > 185 && myBallDistance < 96
+            && (ballLoose || attackerBallGap > 34));
         const pressureLevel = immediateThreat ? "full"
           : (canWinBall && attackerGoalDistance > 185 ? "high" : "contain");
 
@@ -887,11 +907,13 @@
         };
         // Challenge only when the ball is genuinely separable and ERV can
         // arrive first; otherwise stay compact on the shot lane.
-        const blend = canWinBall ? (immediateThreat ? 0.20 : 0.42)
-          : (pressureLevel === "high" ? 0.22 : 0.10);
+        // Keep the defender's lateral position on the carrier-goal line.
+        // A small forward step is allowed only for a genuinely winnable ball;
+        // never let ball-chasing pull the defender away from the shot lane.
+        const blend = canWinBall && !immediateThreat ? 0.16 : 0;
         target = {
           x: bodyGoalSide.x * (1 - blend) + ballChallenge.x * blend,
-          y: bodyGoalSide.y * (1 - blend) + ballChallenge.y * blend
+          y: bodyGoalSide.y
         };
         const carrierGoalSideLimit = bodyFuture.x - attack * 22;
         if ((target.x - carrierGoalSideLimit) * attack > 0) {
