@@ -36,7 +36,10 @@ jobs:
       - name: Export pretrained neural policy for ERV
         working-directory: ${{ runner.temp }}/wazbot
         run: |
-          uv run python "$RUNNER_TEMP/haxballgym/headless-bot/export_policy.py" "$RUNNER_TEMP/wazbot/models/model.pt"
+          mkdir -p "$RUNNER_TEMP/haxballgym/wazbot-export"
+          cp "$RUNNER_TEMP/wazbot/models/model.pt" "$RUNNER_TEMP/haxballgym/wazbot-export/model.pt"
+          cp "$RUNNER_TEMP/wazbot/models/meta.json" "$RUNNER_TEMP/haxballgym/wazbot-export/meta.json"
+          uv run python "$RUNNER_TEMP/haxballgym/headless-bot/export_policy.py" "$RUNNER_TEMP/haxballgym/wazbot-export/model.pt"
           mkdir -p "$GITHUB_WORKSPACE/public"
           cp "$RUNNER_TEMP/haxballgym/headless-bot/policy.json" "$GITHUB_WORKSPACE/public/erv-policy.json"
           POLICY_PATH="$GITHUB_WORKSPACE/public/erv-policy.json" python - <<'PY'
