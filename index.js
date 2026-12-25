@@ -174,8 +174,18 @@ function smoothSteer(mine,target,velocity,roleName,now){
  const dt=motionMemory.at?Math.max(0.016,Math.min(0.12,(now-motionMemory.at)/1000)):0.05;
  const jump=motionMemory.target?dist(motionMemory.target,target):Infinity;
  const urgent=/shooting|passing|bank-passing|pressing|intercepting|goal-cover|clearance/.test(roleName);
+ const oldDx=motionMemory.target?motionMemory.target.x-mine.x:0;
+ const oldDy=motionMemory.target?motionMemory.target.y-mine.y:0;
+ const newDx=target.x-mine.x,newDy=target.y-mine.y;
+ const oldLen=Math.hypot(oldDx,oldDy),newLen=Math.hypot(newDx,newDy);
+ const headingDot=oldLen>1&&newLen>1?(oldDx*newDx+oldDy*newDy)/(oldLen*newLen):1;
+ const directionFlip=headingDot<0.35;
+ const urgentRoleChange=motionMemory.role!==roleName
+   && /shooting|passing|bank-passing|pressing|intercepting|goal-cover|defensive-clearance/.test(roleName);
  const tau=urgent?0.075:0.14;
- const alpha=!motionMemory.target||jump>175?1:1-Math.exp(-dt/tau);
+ // Smooth small corrections, but react immediately to a new play or a hard turn.
+ const alpha=!motionMemory.target||jump>90||directionFlip||urgentRoleChange
+   ?1:1-Math.exp(-dt/tau);
  const smoothed={
   x:motionMemory.target?motionMemory.target.x+(target.x-motionMemory.target.x)*alpha:target.x,
   y:motionMemory.target?motionMemory.target.y+(target.y-motionMemory.target.y)*alpha:target.y
