@@ -85,6 +85,19 @@ jobs:
           PY
           # Replace the PyPI copy installed by WazBot with the patched local HaxballGym package.
           uv pip install --python .venv/bin/python -e "$RUNNER_TEMP/haxballgym/haxballgym"
+          # Keep the untrained initialization as a baseline candidate for checkpoint selection.
+          python - <<'PY'
+          from pathlib import Path
+          p = Path("src/train.py")
+          s = p.read_text()
+          marker = "    model = Policy(obs_dim, n_acts).to(dev)\\n"
+          addition = marker + """    (Path(args.out) / "ckpts").mkdir(parents=True, exist_ok=True)
+              torch.save(model.state_dict(), Path(args.out) / "ckpts" / "it0.pt")
+          """
+          if marker not in s:
+              raise SystemExit("Could not find PPO model initialization")
+          p.write_text(s.replace(marker, addition, 1))
+          PY
 
       - name: Train 3v3 self-play policy
         working-directory: ${{ runner.temp }}/wazbot
