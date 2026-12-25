@@ -287,30 +287,27 @@
     const ownGoalIncoming = Number.isFinite(ownGoalHitTime);
     let ownGoalSavePoint = null;
     let ownGoalSaveTime = Infinity;
+    let ownGoalSaver = null;
     if (ownGoalIncoming && ownGoalHitTime > 0.04) {
-      // Find the first actual point on the incoming trajectory that this player
-      // can reach BEFORE the ball crosses the goal line.
+      // Find the first point any teammate can reach before the ball crosses.
       const scanTimes = [0.04,0.06,0.08,0.10,0.13,0.16,0.20,0.24,0.29,0.34,0.40,0.48,0.58,0.70,0.85,1.0,1.2,1.5,1.8];
       for (const time of scanTimes) {
         if (time >= ownGoalHitTime) break;
         const point = ballAt(time);
-        const eta = estimateArrival(own[0], point);
-        if (eta <= time + 0.025) {
+        const candidates = own.map(player => ({
+          player,
+          eta: estimateArrival(player, point)
+        })).filter(candidate => candidate.eta <= time + 0.025)
+          .sort((a,b)=>a.eta-b.eta);
+        if (candidates.length) {
           ownGoalSavePoint = point;
           ownGoalSaveTime = time;
+          ownGoalSaver = candidates[0];
           break;
         }
       }
     }
-    const ownGoalSaver = ownGoalIncoming && ownGoalSavePoint
-      ? own.slice().map(player => ({
-          player,
-          eta: estimateArrival(player, ownGoalSavePoint)
-        })).sort((a,b)=>a.eta-b.eta)[0]
-      : null;
-    const selfCanSave = Boolean(ownGoalSaver
-      && ownGoalSaver.player.id === selfId
-      && ownGoalSaver.eta <= ownGoalSaveTime + 0.025);
+    const selfCanSave = Boolean(ownGoalSaver && ownGoalSaver.player.id === selfId);
     const guardingNeeded = (dangerZone || ownGoalIncoming)
       && (theyHaveBall || opponentFirst || opponentShotThreat || ownGoalIncoming);
     const goalCoverDuty = guardingNeeded && isLastDefender;
