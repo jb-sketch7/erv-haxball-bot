@@ -1,21 +1,104 @@
 (function(root) {
   "use strict";
+
+  // Tactical planner v2: multi-horizon prediction + candidate evaluation.
+  // This is a decision/search engine, not a claim of a newly trained neural net.
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   const unit = (x, y) => {
-    const len = Math.hypot(x, y);
-    return len > 0.001 ? { x: x / len, y: y / len } : { x: 0, y: 0 };
+    const n = Math.hypot(x, y);
+    return n > 0.001 ? { x: x / n, y: y / n } : { x: 0, y: 0 };
   };
-  const predict = (p, v, seconds) => ({
-    x: p.x + v.x * seconds,
-    y: p.y + v.y * seconds
+  const dot = (a, b) => a.x * b.x + a.y * b.y;
+  const lerp = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+  const safeVelocity = v => ({
+    x: clamp(Number(v && v.x) || 0, -650, 650),
+    y: clamp(Number(v && v.y) || 0, -650, 650)
   });
+
+  function predictPlayer(player, seconds) {
+    const v = safeVelocity(player.velocity);
+    // Momentum fades as the player accelerates, brakes and changes direction.
+    const travelFactor = (1 - Math.exp(-2.25 * Math.max(0, seconds))) / 2.25;
+    return {
+      x: clamp(player.pos.x + v.x * travelFactor, -415, 415),
+      y: clamp(player.pos.y + v.y * travelFactor, -184, 184)
+    };
+  }
+
+  function makeBallPredictor(ball, velocity) {
+    const initial = safeVelocity(velocity);
+    const cache = new Map([[0, { x: ball.x, y: ball.y }]]);
+    function at(seconds) {
+      const key = Math.round(clamp(seconds, 0, 2) * 100);
+      if (cache.has(key)) return cache.get(key);
+      const total = key / 100;
+      let p = { x: ball.x, y: ball.y };
+      let v = { x: initial.x, y: initial.y };
+      const steps = Math.max(1, Math.ceil(total / 0.025));
+      const dt = total / steps;
+      for (let i = 0; i < steps; i++) {
+        p.x += v.x * dt;
+        p.y += v.y * dt;
+        v.x *= Math.exp(-0.62 * dt);
+        v.y *= Math.exp(-0.62 * dt);
+        if (p.y > 187) { p.y = 187 - (p.y - 187); v.y = -Math.abs(v.y) * 0.78; }
+        if (p.y < -187) { p.y = -187 + (-187 - p.y); v.y = Math.abs(v.y) * 0.78; }
+        if (p.x > 418 && Math.abs(p.y) > 43) { p.x = 418 - (p.x - 418); v.x = -Math.abs(v.x) * 0.78; }
+        if (p.x < -418 && Math.abs(p.y) > 43) { p.x = -418 + (-418 - p.x); v.x = Math.abs(v.x) * 0.78; }
+        p.x = clamp(p.x, -420, 420);
+        p.y = clamp(p.y, -190, 190);
+      }
+      const result = { x: p.x, y: p.y };
+      cache.set(key, result);
+      return result;
+    }
+    return at;
+  }
+
   function segmentDistance(p, a, b) {
     const dx = b.x - a.x, dy = b.y - a.y;
     const len2 = dx * dx + dy * dy;
     if (!len2) return dist(p, a);
     const t = clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / len2, 0, 1);
-    return dist(p, { x: a.x + t * dx, y: a.y + t * dy });
+    return dist(p, { x: a.x + dx * t, y: a.y + dy * t });
+  }
+
+  function estimateArrival(player, target) {
+    const v = safeVelocity(player.velocity);
+    const d = dist(player.pos, target);
+    const toward = d > 1 ? Math.max(0, dot(v, unit(target.x - player.pos.x, target.y - player.pos.y))) : 0;
+    return Math.max(0, (d - toward * 0.22) / 275);
+  }
+
+  function closestDistance(players, point, time) {
+    let best = Infinity;
+    for (const player of players) best = Math.min(best, dist(predictPlayer(player, time), point));
+    return best;
+  }
+
+  function laneSafety(start, end, travelTime, opponents, ballAt, bankWall) {
+    let minimum = Infinity;
+    let blocked = false;
+    const steps = 10;
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const raw = lerp(start, end, t);
+      let pathPoint = raw;
+      if (bankWall) {
+        const wall = bankWall;
+        if ((wall > 0 && raw.y > wall) || (wall < 0 && raw.y < wall)) {
+          pathPoint = { x: raw.x, y: 2 * wall - raw.y };
+        }
+      }
+      const elapsed = Math.max(0.04, travelTime * t);
+      for (const opponent of opponents) {
+        const gap = dist(predictPlayer(opponent, elapsed), pathPoint);
+        minimum = Math.min(minimum, gap);
+        if (gap < 25) blocked = true;
+      }
+    }
+    return { minimum, blocked };
   }
 
   function decide(input) {
@@ -23,222 +106,353 @@
     const selfId = input.selfId;
     const mine = input.mine;
     const ball = input.ball;
-    const ballVelocity = input.ballVelocity || { x: 0, y: 0 };
+    const ballVelocity = safeVelocity(input.ballVelocity);
     const players = Array.isArray(input.players) ? input.players : [];
-    const requestedIds = new Set((input.passRequests || []).filter(q => q && q.until > Date.now()).map(q => q.id));
+    const requests = Array.isArray(input.passRequests) ? input.passRequests : [];
+    const requestMap = new Map();
+    for (const request of requests) {
+      if (request && request.until > Date.now()) requestMap.set(request.id, request);
+    }
+
     const attack = team === 1 ? 1 : -1;
-    const goalX = Number(input.goalX) || 420;
-    const ourGoal = { x: -attack * goalX, y: 0 };
-    const theirGoal = { x: attack * goalX, y: 0 };
-    const ballFuture = predict(ball, ballVelocity, 0.20);
+    const field = { x: 418, y: 187 };
+    const ourGoal = { x: -attack * 420, y: 0 };
+    const theirGoal = { x: attack * 420, y: 0 };
+    const ballAt = makeBallPredictor(ball, ballVelocity);
+    const ballNow = ballAt(0.08);
+    const ballSoon = ballAt(0.24);
+    const ballLater = ballAt(0.55);
+
     const own = [{
       id: selfId, team, pos: mine,
-      velocity: input.mineVelocity || { x: 0, y: 0 }
+      velocity: safeVelocity(input.mineVelocity),
+      self: true
     }];
     const opponents = [];
-
     for (const p of players) {
       if (!p || !p.pos || !Number.isFinite(p.pos.x) || !Number.isFinite(p.pos.y)) continue;
-      if (p.team !== 1 && p.team !== 2) continue;
-      if (p.id === selfId) continue;
+      if ((p.team !== 1 && p.team !== 2) || p.id === selfId) continue;
       const item = {
         id: p.id, team: p.team, pos: p.pos,
-        velocity: p.velocity || { x: 0, y: 0 }
+        velocity: safeVelocity(p.velocity)
       };
-      item.future = predict(item.pos, item.velocity, 0.20);
-      item.distance = dist(item.future, ballFuture);
       if (item.team === team) own.push(item);
       else opponents.push(item);
     }
 
-    own[0].future = predict(mine, own[0].velocity, 0.20);
-    for (const p of own) {
-      p.distance = dist(p.future, ballFuture);
-    }
-    const ownSorted = own.slice().sort((a, b) => a.distance - b.distance);
-    const oppSorted = opponents.slice().sort((a, b) => a.distance - b.distance);
-    const rank = Math.max(0, ownSorted.findIndex(p => p.id === selfId));
-    const closest = [...own, ...opponents].sort((a, b) =>
-      dist(a.future || a.pos, ballFuture) - dist(b.future || b.pos, ballFuture)
-    )[0];
-    const owner = closest && dist(closest.future || closest.pos, ballFuture) < 44 ? closest : null;
+    const ownEta = own.map(p => ({
+      player: p,
+      eta: Math.min(...[0.08, 0.22, 0.4, 0.62].map(t =>
+        t + estimateArrival(p, ballAt(t))
+      ))
+    })).sort((a, b) => a.eta - b.eta);
+    const opponentEta = opponents.map(p => ({
+      player: p,
+      eta: Math.min(...[0.08, 0.22, 0.4, 0.62].map(t =>
+        t + estimateArrival(p, ballAt(t))
+      ))
+    })).sort((a, b) => a.eta - b.eta);
+
+    const closestAll = [...own, ...opponents].map(p => ({
+      player: p,
+      gap: dist(predictPlayer(p, 0.08), ballNow)
+    })).sort((a, b) => a.gap - b.gap);
+    const closest = closestAll[0] || null;
+    const owner = closest && closest.gap < 43 ? {
+      ...closest.player,
+      future: predictPlayer(closest.player, 0.12),
+      gap: closest.gap
+    } : null;
     const oursHaveBall = Boolean(owner && owner.team === team);
     const theyHaveBall = Boolean(owner && owner.team !== team);
     const teammateHasBall = oursHaveBall && owner.id !== selfId;
-    const pressure = opponents.reduce((m, p) => Math.min(m, dist(p.future, ballFuture)), Infinity);
-    const laneClear = (a, b) => opponents.reduce((m, p) =>
-      Math.min(m, segmentDistance(p.future, a, b)), Infinity
-    );
+    const selfHasBall = oursHaveBall && owner.id === selfId;
+    const rank = Math.max(0, ownEta.findIndex(x => x.player.id === selfId));
+    const pressure = closestDistance(opponents, ballSoon, 0.16);
+    const laneClear = (a, b, time) => laneSafety(a, b, time || dist(a, b) / 520, opponents, ballAt);
 
-    let target = { x: ballFuture.x, y: ballFuture.y };
+    let target = { x: ballSoon.x, y: ballSoon.y };
     let aimPoint = theirGoal;
     let kick = false;
     let role = "supporting";
+    let reason = "maintener la estructura";
+    let planCount = 0;
+    let prediction = {
+      ballIn025: ballSoon,
+      ballIn055: ballLater,
+      nearestOwnEta: ownEta[0] ? ownEta[0].eta : null,
+      nearestOpponentEta: opponentEta[0] ? opponentEta[0].eta : null
+    };
 
-    function supportSpot(supportRank) {
-      const candidates = [];
-      const lanes = [-1, 1, 0, -1, 1];
-      for (let i = 0; i < lanes.length; i++) {
-        const y = clamp(ballFuture.y + lanes[i] * (78 + (supportRank % 2) * 30), -148, 148);
-        const x = clamp(ballFuture.x + attack * (82 + (supportRank % 3) * 30), -350, 350);
+    function chooseSupportSpot(supportRank) {
+      const lanes = [-1, 1, 0, -0.55, 0.55, -1.35, 1.35];
+      let best = null;
+      for (const lane of lanes) {
+        const x = clamp(ballSoon.x + attack * (95 + supportRank * 18), -350, 350);
+        const y = clamp(ballSoon.y + lane * (62 + (supportRank % 2) * 25), -158, 158);
         const spot = { x, y };
-        const spaceOpp = opponents.reduce((m, p) => Math.min(m, dist(p.future, spot)), 160);
-        const spaceMate = own.filter(p => p.id !== selfId).reduce((m, p) =>
-          Math.min(m, dist(p.future, spot)), 180
-        );
-        const crowd = own.filter(p => p.id !== selfId && dist(p.future, spot) < 65).length;
-        const score = Math.min(spaceOpp, 160) * 0.55
-          + Math.min(spaceMate, 180) * 0.35
-          + (x - ballFuture.x) * attack * 0.10
-          - crowd * 34;
-        candidates.push({ spot, score });
+        const opponentSpace = closestDistance(opponents, spot, 0.28);
+        const teammateSpace = own.filter(p => p.id !== selfId).reduce((m, p) =>
+          Math.min(m, dist(predictPlayer(p, 0.28), spot)), 180);
+        const forward = (x - ballSoon.x) * attack;
+        const crowdPenalty = teammateSpace < 48 ? (48 - teammateSpace) * 1.4 : 0;
+        const score = Math.min(opponentSpace, 180) * 0.9
+          + Math.min(teammateSpace, 180) * 0.45
+          + Math.min(forward, 175) * 0.5 - crowdPenalty;
+        if (!best || score > best.score) best = { spot, score };
       }
-      candidates.sort((a, b) => b.score - a.score);
-      return candidates[0] ? candidates[0].spot : {
-        x: ballFuture.x + attack * 95,
-        y: clamp(ballFuture.y + 72, -145, 145)
-      };
+      return best ? best.spot : { x: ballSoon.x + attack * 110, y: clamp(ballSoon.y + 70, -155, 155) };
     }
 
-    if (oursHaveBall && owner.id === selfId) {
-      const passes = own.filter(p => p.id !== selfId).map(mate => {
-        const lead = {
-          x: mate.future.x + mate.velocity.x * 0.16,
-          y: mate.future.y + mate.velocity.y * 0.16
+    function passCandidates() {
+      const results = [];
+      for (const mate of own) {
+        if (mate.id === selfId) continue;
+        let receive = predictPlayer(mate, 0.34);
+        let flight = clamp(dist(ball, receive) / 540, 0.16, 0.85);
+        receive = predictPlayer(mate, flight + 0.10);
+        flight = clamp(dist(ball, receive) / 540, 0.16, 0.9);
+        const forward = (receive.x - ball.x) * attack;
+        const length = dist(ball, receive);
+        if (length < 58 || length > 345) continue;
+
+        const directLane = laneSafety(ball, receive, flight, opponents, ballAt);
+        const open = closestDistance(opponents, receive, flight);
+        const requested = requestMap.has(mate.id);
+        const alone = open > 78;
+        const aheadRun = forward > 58;
+        const unmarkedRunner = aheadRun && alone;
+        const requestBonus = requested ? (alone ? 150 : 75) : 0;
+        const forwardBonus = clamp(forward, -70, 210) * 0.42;
+        const spaceBonus = Math.min(open, 180) * 0.72;
+        const laneBonus = Math.min(directLane.minimum, 115) * 0.82;
+        const distancePenalty = length * 0.12;
+        const blockedPenalty = directLane.blocked ? 58 : 0;
+        const score = forwardBonus + spaceBonus + laneBonus + requestBonus
+          - distancePenalty - blockedPenalty + (unmarkedRunner ? 95 : 0);
+        results.push({
+          kind: "pass", receiverId: mate.id, point: receive, forward, length,
+          lane: directLane.minimum, open, requested, alone, unmarkedRunner,
+          score, flight, blocked: directLane.blocked
+        });
+
+        // A bank pass off the upper/lower wall is considered when the direct
+        // lane is blocked or distinctly worse. This is a 2D wall-bounce pass.
+        for (const wall of [-176, 176]) {
+          const mirrored = { x: receive.x, y: 2 * wall - receive.y };
+          const bankFlight = clamp(dist(ball, mirrored) / 540, 0.22, 1.05);
+          const bankLane = laneSafety(ball, mirrored, bankFlight, opponents, ballAt, wall);
+          const bankScore = forwardBonus + spaceBonus * 0.85
+            + Math.min(bankLane.minimum, 115) * 0.78 + requestBonus
+            - dist(ball, mirrored) * 0.14 - (bankLane.blocked ? 48 : 0) - 24;
+          if (!directLane.blocked && directLane.minimum > 34) continue;
+          results.push({
+            kind: "bank-pass", receiverId: mate.id, point: mirrored,
+            receivePoint: receive, forward, length: dist(ball, mirrored),
+            lane: bankLane.minimum, open, requested, alone, unmarkedRunner,
+            score: bankScore, flight: bankFlight, blocked: bankLane.blocked
+          });
+        }
+      }
+      return results.sort((a, b) => b.score - a.score);
+    }
+
+    function shotCandidates() {
+      const options = [];
+      const goalDistance = dist(ballSoon, theirGoal);
+      const goalie = opponents.filter(p => Math.abs(p.pos.x - theirGoal.x) < 145)
+        .sort((a, b) => dist(a.pos, theirGoal) - dist(b.pos, theirGoal))[0] || null;
+      const goalYs = [-37, -27, -17, -8, 0, 8, 17, 27, 37];
+      for (const y of goalYs) {
+        const point = { x: theirGoal.x, y };
+        const flight = clamp(goalDistance / 650, 0.16, 0.85);
+        const safety = laneSafety(ballSoon, point, flight, opponents, ballAt);
+        const keeper = goalie ? dist(predictPlayer(goalie, flight), point) : 150;
+        const angleCost = Math.abs(y - ballSoon.y) * 0.12;
+        const score = Math.min(safety.minimum, 125) * 1.05
+          + Math.min(keeper, 150) * 0.72
+          - (safety.blocked ? 70 : 0) - angleCost;
+        options.push({ point, score, lane: safety.minimum, keeper, blocked: safety.blocked, flight });
+      }
+      return options.sort((a, b) => b.score - a.score);
+    }
+
+    if (selfHasBall || (!owner && dist(mine, ball) < 38)) {
+      const passes = passCandidates();
+      const shots = shotCandidates();
+      const bestPass = passes[0] || null;
+      const bestShot = shots[0] || null;
+      planCount = passes.length + shots.length + 5;
+
+      const goalDistance = dist(ballSoon, theirGoal);
+      const ownGoalDistance = dist(ballSoon, ourGoal);
+      const closeToGoal = goalDistance < 305;
+      const strongShot = bestShot && !bestShot.blocked
+        && bestShot.lane > 25 && bestShot.score > 70;
+      const freeRunner = bestPass && bestPass.unmarkedRunner && bestPass.forward > 65
+        && bestPass.lane > 27 && !bestPass.blocked;
+      const requestedFree = bestPass && bestPass.requested && bestPass.alone
+        && bestPass.lane > 25 && !bestPass.blocked;
+      const passIsClearlyBetter = bestPass && (
+        freeRunner || requestedFree ||
+        (bestPass.score > 105 && bestPass.score > (bestShot ? bestShot.score + 8 : 0))
+      );
+      const shootNow = closeToGoal && strongShot
+        && (!passIsClearlyBetter || goalDistance < 130 || bestShot.score > bestPass.score + 42);
+
+      if (ownGoalDistance < 155) {
+        aimPoint = {
+          x: ballSoon.x + attack * 205,
+          y: clamp(ballSoon.y >= 0 ? -150 : 150, -160, 160)
         };
-        const forward = (lead.x - ballFuture.x) * attack;
-        const length = dist(ballFuture, lead);
-        const clear = laneClear(ballFuture, lead);
-        const open = opponents.reduce((v, p) => Math.min(v, dist(p.future, lead)), Infinity);
-        const requested = requestedIds.has(mate.id);
-        const score = forward * 0.30 + Math.min(clear, 150) * 0.62
-          + Math.min(open, 140) * 0.22 - length * 0.11 + (requested ? 125 : 0);
-        return { lead, forward, length, clear, open, score, requested, receiverId: mate.id };
-      }).filter(p => (p.forward > 24 || p.requested) && p.length > 55 && p.length < 285
-        && p.clear > 17 && p.open > 30).sort((a, b) => b.score - a.score);
-
-      const shotOptions = [-34, -17, 0, 17, 34].map(y => ({ x: theirGoal.x, y }));
-      const shot = shotOptions.map(point => ({
-        point,
-        clear: laneClear(ballFuture, point),
-        open: opponents.reduce((m, p) => Math.min(m, dist(p.future, point)), Infinity)
-      })).map(v => ({ ...v, score: v.clear * 0.72 + Math.min(v.open, 130) * 0.28 }))
-        .sort((a, b) => b.score - a.score)[0];
-
-      const goalDistance = dist(ballFuture, theirGoal);
-      const ownGoalDistance = dist(ballFuture, ourGoal);
-      const shouldShoot = goalDistance < 285 && shot && shot.clear > 19
-        && (pressure > 28 || goalDistance < 165);
-      const pass = passes[0];
-      const shouldPass = pass && !shouldShoot && ((pass.requested && pass.clear > 22 && pass.open > 36)
-        || (pass.score > 72 && (pressure < 108 || pass.score > 112)));
-
-      if (shouldShoot) {
-        aimPoint = shot.point;
+        role = "safe-clearance";
+        reason = "sacar la pelota de la zona de peligro sin apuntar al propio arco";
+      } else if (shootNow) {
+        aimPoint = bestShot.point;
         role = "shooting";
-      } else if (shouldPass) {
-        aimPoint = pass.lead;
-        role = "passing";
+        reason = "remate al sector del arco con mejor línea y menor cobertura";
+      } else if (passIsClearlyBetter) {
+        aimPoint = bestPass.point;
+        role = bestPass.kind === "bank-pass" ? "bank-passing" : "passing";
+        reason = bestPass.requested
+          ? "compañero pidió la pelota y tiene una opción razonablemente libre"
+          : (freeRunner ? "compañero adelantado y sin marca: pase al espacio" : "pase con mejor valor que avanzar individualmente");
+      } else if (bestPass && bestPass.score > 88 && pressure < 100) {
+        aimPoint = bestPass.point;
+        role = bestPass.kind === "bank-pass" ? "bank-passing" : "passing";
+        reason = "conservar la posesión con una línea de pase útil";
       } else {
-        const dribbleOptions = [
-          { x: attack, y: 0 },
-          { x: attack * 0.91, y: -0.42 },
-          { x: attack * 0.91, y: 0.42 },
-          { x: attack * 0.72, y: -0.70 },
-          { x: attack * 0.72, y: 0.70 }
-        ].map(v => {
+        const dribbleOptions = [];
+        for (const v of [
+          { x: attack, y: 0 }, { x: attack, y: -0.38 }, { x: attack, y: 0.38 },
+          { x: attack * 0.74, y: -0.68 }, { x: attack * 0.74, y: 0.68 },
+          { x: attack * 0.35, y: -1 }, { x: attack * 0.35, y: 1 }
+        ]) {
           const d = unit(v.x, v.y);
-          const end = { x: ballFuture.x + d.x * 118, y: ballFuture.y + d.y * 118 };
-          const clear = laneClear(ballFuture, end);
-          const open = opponents.reduce((m, p) => Math.min(m, dist(p.future, end)), 120);
-          return { end, score: d.x * attack * 88 + Math.min(clear, 100) * 0.55
-            + Math.min(open, 120) * 0.48 };
-        }).sort((a, b) => b.score - a.score);
-        aimPoint = dribbleOptions[0].end;
-        role = pressure < 52 ? "shielding" : "dribbling";
-        if (ownGoalDistance < 180) {
-          aimPoint = {
-            x: ballFuture.x + attack * 150,
-            y: ballFuture.y >= 0 ? -155 : 155
-          };
-          role = "clearing-danger";
+          const end = { x: clamp(ballSoon.x + d.x * 115, -395, 395), y: clamp(ballSoon.y + d.y * 115, -170, 170) };
+          const lane = laneSafety(ballSoon, end, 0.34, opponents, ballAt);
+          const space = closestDistance(opponents, end, 0.38);
+          const forward = (end.x - ballSoon.x) * attack;
+          const score = forward * 0.62 + Math.min(lane.minimum, 110) * 0.8
+            + Math.min(space, 130) * 0.68 - (lane.blocked ? 65 : 0);
+          dribbleOptions.push({ end, score, lane: lane.minimum });
         }
+        dribbleOptions.sort((a, b) => b.score - a.score);
+        aimPoint = dribbleOptions[0].end;
+        role = "dribbling";
+        reason = "conducir por el carril con más espacio y menos rivales";
+        planCount += dribbleOptions.length;
       }
 
-      const aim = unit(aimPoint.x - ballFuture.x, aimPoint.y - ballFuture.y);
-      const toBall = unit(ball.x - mine.x, ball.y - mine.y);
-      const alignment = toBall.x * aim.x + toBall.y * aim.y;
-      const behind = { x: ball.x - aim.x * 24, y: ball.y - aim.y * 24 };
+      // Do not collide/body the defender. Get to the correct side of the ball
+      // so the kick impulse sends it toward the chosen target.
+      const aim = unit(aimPoint.x - ball.x, aimPoint.y - ball.y);
+      const playerToBall = unit(ball.x - mine.x, ball.y - mine.y);
+      const alignment = dot(playerToBall, aim);
       const playerBallDistance = dist(mine, ball);
-      if (playerBallDistance < 40 && (alignment > 0.42 || playerBallDistance < 13)) {
+      const behindBall = {
+        x: ball.x - aim.x * 31,
+        y: ball.y - aim.y * 31
+      };
+      if (playerBallDistance < 38 && alignment > 0.68) {
         kick = true;
-        target = { x: ballFuture.x + aim.x * 90, y: ballFuture.y + aim.y * 90 };
-      } else if (playerBallDistance < 55 && alignment <= 0.42) {
-        target = behind;
+        target = { x: ball.x + aim.x * 95, y: ball.y + aim.y * 95 };
       } else {
-        target = { x: ballFuture.x - aim.x * 20, y: ballFuture.y - aim.y * 20 };
-      }
-    } else if (teammateHasBall) {
-      target = supportSpot(rank);
-      role = rank === 1 ? "support-run" : "open-passing-lane";
-    } else if (theyHaveBall || (!owner && oppSorted.length)) {
-      if (rank === 0) {
-        const threat = owner && owner.team !== team ? owner : oppSorted[0];
-        if (threat) {
-          const towardGoal = unit(ourGoal.x - threat.future.x, ourGoal.y - threat.future.y);
-          const bodySpot = {
-            x: threat.future.x + towardGoal.x * 34,
-            y: threat.future.y + towardGoal.y * 34
-          };
-          target = dist(mine, threat.future) < 92 ? bodySpot : {
-            x: ballFuture.x + ballVelocity.x * 0.10,
-            y: ballFuture.y + ballVelocity.y * 0.10
-          };
-          role = dist(mine, threat.future) < 78 ? "bodying" : "pressing";
-          kick = dist(mine, ball) < 38 && dist(mine, threat.future) < 48;
-        } else {
-          target = ballFuture;
-          role = "pressing";
+        target = behindBall;
+        if (playerBallDistance > 95) {
+          target = { x: ballSoon.x - aim.x * 28, y: ballSoon.y - aim.y * 28 };
         }
-      } else if (opponents.length) {
-        const threats = opponents.slice().sort((a, b) =>
-          (dist(a.future, ourGoal) * 0.60 + dist(a.future, ballFuture) * 0.40)
-          - (dist(b.future, ourGoal) * 0.60 + dist(b.future, ballFuture) * 0.40)
-        );
+      }
+      if (role === "passing" || role === "bank-passing") {
+        prediction.receiver = bestPass && bestPass.receiverId;
+        prediction.passType = bestPass && bestPass.kind;
+      }
+      if (role === "shooting") prediction.shotTarget = aimPoint;
+    } else if (teammateHasBall) {
+      target = chooseSupportSpot(rank);
+      role = "support-run";
+      reason = "moverse a un espacio adelantado sin tapar al compañero con la pelota";
+      planCount = 7;
+    } else if (theyHaveBall || (!owner && opponents.length)) {
+      if (rank === 0) {
+        // First defender attacks the future ball lane, not the opponent's body.
+        const interceptTimes = [0.08, 0.18, 0.3, 0.44, 0.6, 0.78];
+        let bestIntercept = null;
+        for (const t of interceptTimes) {
+          const point = ballAt(t);
+          const arrival = estimateArrival(own[0], point);
+          const margin = t - arrival;
+          const score = margin * 190 - dist(predictPlayer(own[0], t), point) * 0.28;
+          if (!bestIntercept || score > bestIntercept.score) bestIntercept = { point, score, t };
+        }
+        target = bestIntercept ? bestIntercept.point : ballSoon;
+        role = "pressing";
+        reason = "presionar la trayectoria futura para llegar primero a la pelota";
+        if (dist(mine, ball) < 36) {
+          const clearTarget = {
+            x: ball.x + attack * 185,
+            y: clamp(ball.y + (ball.y >= 0 ? -90 : 90), -165, 165)
+          };
+          aimPoint = clearTarget;
+          const aim = unit(clearTarget.x - ball.x, clearTarget.y - ball.y);
+          const playerToBall = unit(ball.x - mine.x, ball.y - mine.y);
+          if (dot(playerToBall, aim) > 0.63) kick = true;
+          target = { x: ball.x - aim.x * 25, y: ball.y - aim.y * 25 };
+          role = "defensive-clearance";
+          reason = "recuperar y despejar hacia delante o a banda, nunca hacia el propio arco";
+        }
+      } else {
+        const threats = opponents.map(opponent => {
+          const future = predictPlayer(opponent, 0.4);
+          const goalThreat = 1 / (45 + dist(future, ourGoal));
+          const progress = (future.x - ourGoal.x) * attack;
+          const unmarked = closestDistance(own.filter(p => p.id !== selfId), future, 0.25);
+          return { opponent, future, score: goalThreat * 2500 + progress * 0.28 - unmarked * 0.08 };
+        }).sort((a, b) => b.score - a.score);
         const mark = threats[Math.min(rank - 1, threats.length - 1)];
         if (mark) {
-          const towardGoal = unit(ourGoal.x - mark.future.x, ourGoal.y - mark.future.y);
+          const lanePoint = lerp(mark.future, ourGoal, 0.34);
           target = {
-            x: mark.future.x + towardGoal.x * 58,
-            y: mark.future.y + towardGoal.y * 58
+            x: clamp(lanePoint.x, -390, 390),
+            y: clamp(lanePoint.y, -168, 168)
           };
-          role = "marking";
+          role = "covering-lane";
+          reason = "cerrar el pase y proteger el camino al arco, sin cuerpear";
         } else {
-          target = { x: ballFuture.x - attack * 72, y: ballFuture.y * 0.55 };
+          target = { x: ballSoon.x - attack * 90, y: clamp(ballSoon.y * 0.65, -150, 150) };
           role = "covering";
+          reason = "mantener cobertura defensiva";
         }
       }
-    } else if (!owner) {
-      if (rank === 0) {
-        target = {
-          x: ballFuture.x - ballVelocity.x * 0.08,
-          y: ballFuture.y - ballVelocity.y * 0.08
-        };
-        role = "intercepting";
-      } else {
-        target = supportSpot(rank);
-        role = "supporting";
-      }
+      planCount = 6;
     } else {
-      target = supportSpot(rank);
-      role = "covering";
+      if (rank === 0) {
+        target = ballSoon;
+        role = "intercepting";
+        reason = "llegar primero al punto futuro de la pelota";
+      } else {
+        target = chooseSupportSpot(rank);
+        role = "supporting";
+        reason = "abrir una línea de pase y evitar amontonarse";
+      }
+      planCount = 7;
     }
 
     target = {
-      x: clamp(target.x, -390, 390),
-      y: clamp(target.y, -178, 178)
+      x: clamp(target.x, -410, 410),
+      y: clamp(target.y, -180, 180)
     };
-    return { target, aimPoint, kick, role, owner, rank, teamSize: own.length, opponentCount: opponents.length };
+
+    prediction.plannedAlternatives = planCount;
+    prediction.pressure = Number.isFinite(pressure) ? Math.round(pressure) : null;
+    prediction.bestOwnArrival = ownEta[0] ? Number(ownEta[0].eta.toFixed(2)) : null;
+    prediction.bestOpponentArrival = opponentEta[0] ? Number(opponentEta[0].eta.toFixed(2)) : null;
+
+    return {
+      target, aimPoint, kick, role, reason, owner, rank,
+      teamSize: own.length, opponentCount: opponents.length,
+      plannedAlternatives: planCount, prediction
+    };
   }
 
   const api = { decide };
