@@ -195,6 +195,7 @@
     const selfHasBall = oursHaveBall && owner.id === selfId;
     const opponentFirst = !owner && opponentEta.length > 0
       && (!ownEta.length || opponentEta[0].eta + 0.035 < ownEta[0].eta);
+    const rank = Math.max(0, ownEta.findIndex(x => x.player.id === selfId));
     const ownGoalDepth = (ballSoon.x - ourGoal.x) * attack;
     const lastDefender = own.slice().sort((a, b) =>
       dist(a.future || a.pos, ourGoal) - dist(b.future || b.pos, ourGoal)
@@ -211,7 +212,6 @@
     const shouldPress = guardingNeeded
       ? (designatedPress || (goalCoverDuty && dist(mine,ball) <= 40))
       : rank === 0;
-    const rank = Math.max(0, ownEta.findIndex(x => x.player.id === selfId));
     const pressure = closestDistance(opponents, ballSoon, 0.16);
     const laneClear = (a, b, time) => laneSafety(a, b, time || dist(a, b) / 520, opponents, ballAt);
 
