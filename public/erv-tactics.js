@@ -200,10 +200,17 @@
       dist(a.future || a.pos, ourGoal) - dist(b.future || b.pos, ourGoal)
     )[0];
     const isLastDefender = Boolean(lastDefender && lastDefender.id === selfId);
-    const goalCoverDuty = isLastDefender
-      && ownGoalDepth < (own.length > 1 ? 315 : 225)
-      && ownGoalDepth > -40
-      && (theyHaveBall || opponentFirst);
+    const dangerZone = ownGoalDepth < (own.length > 1 ? 315 : 225)
+      && ownGoalDepth > -40;
+    const guardingNeeded = dangerZone && (theyHaveBall || opponentFirst);
+    const goalCoverDuty = guardingNeeded && isLastDefender;
+    const nonKeeperPressers = own.filter(p => !lastDefender || p.id !== lastDefender.id)
+      .map(p => ({p,eta:estimateArrival(p,ballSoon)}))
+      .sort((a,b) => a.eta-b.eta);
+    const designatedPress = nonKeeperPressers[0]?.p?.id === selfId;
+    const shouldPress = guardingNeeded
+      ? (designatedPress || (goalCoverDuty && dist(mine,ball) <= 40))
+      : rank === 0;
     const rank = Math.max(0, ownEta.findIndex(x => x.player.id === selfId));
     const pressure = closestDistance(opponents, ballSoon, 0.16);
     const laneClear = (a, b, time) => laneSafety(a, b, time || dist(a, b) / 520, opponents, ballAt);
@@ -428,8 +435,8 @@
         };
         role = "goal-cover";
         reason = "guardar el arco y cerrar el ángulo; el otro defensor puede presionar";
-      } else if (rank === 0) {
-        // First available defender attacks the future ball lane, never the opponent's body.
+      } else if (shouldPress) {
+        // One designated non-keeper attacks the future ball lane; remaining players protect space.
         const interceptTimes = [0.08, 0.16, 0.24, 0.34, 0.46, 0.6, 0.76];
         let bestIntercept = null;
         for (const t of interceptTimes) {
