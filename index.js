@@ -54,11 +54,12 @@ label{display:block;font-size:13px;color:#c6d2eb;margin:17px 0 7px}input{width:1
 <button id="join" type="submit">Entrar a la sala</button><button id="stop" type="button">Desconectar</button>
 </form>
 <div class="status" id="status">Listo. Usá únicamente salas propias, privadas o con permiso del anfitrión.</div>
-<section class="training"><h2>Centro de entrenamiento</h2><label for="mode">Modo de ERV</label><select id="mode"><option value="play">Jugar · usar conocimientos</option><option value="learn">Aprender jugando · jugar y observar</option></select><div class="metrics" id="samples">Cargando conocimientos...</div><div class="metrics" id="analysis">ERV usará sus conocimientos guardados para decidir.</div><div class="hint">Aprender jugando registra situaciones, pases, recepciones, regates y pérdidas. Jugar utiliza lo aprendido sin agregar nuevos registros.</div></section><section class="training"><h2>País de ERV</h2><label for="countrySelect">País seleccionado</label><select id="countrySelect"></select><div class="country-current" id="countryCurrent">🇦🇷 Argentina</div><div class="country-note">La bandera elegida se aplica a la identidad del jugador ERV al conectarse. No cambia su IP ni su ubicación física.</div></section><section class="training"><h2>Chat de HaxBall</h2><label for="chatMessage">Mensaje para enviar en la sala</label><input id="chatMessage" maxlength="200" placeholder="Escribí lo que querés que diga ERV..." autocomplete="off"><button id="sendChat" type="button">Enviar al chat</button><div class="hint" id="chatStatus">Conectá ERV a una sala para poder enviar mensajes.</div></section><div class="hint">ERV ahora conecta desde este navegador. Mantené esta pestaña abierta mientras juega. Si la cerrás, el bot se desconecta.</div>
+<section class="training"><h2>Centro de entrenamiento</h2><label for="mode">Modo de ERV</label><select id="mode"><option value="play">Jugar · usar conocimientos</option><option value="learn">Aprender jugando · jugar y observar</option></select><div class="metrics" id="samples">Cargando conocimientos...</div><div class="metrics" id="analysis">ERV usará sus conocimientos guardados para decidir.</div><div class="hint">ERV ya incluye tácticas base para todos los formatos: presión coordinada, marcaje, cobertura, anticipación, pase, regate, protección y despeje. Aprender jugando añade experiencias; Jugar pausa los registros y conserva lo aprendido.</div></section><section class="training"><h2>País de ERV</h2><label for="countrySelect">País seleccionado</label><select id="countrySelect"></select><div class="country-current" id="countryCurrent">🇦🇷 Argentina</div><div class="country-note">La bandera elegida se aplica a la identidad del jugador ERV al conectarse. No cambia su IP ni su ubicación física.</div></section><section class="training"><h2>Chat de HaxBall</h2><label for="chatMessage">Mensaje para enviar en la sala</label><input id="chatMessage" maxlength="200" placeholder="Escribí lo que querés que diga ERV..." autocomplete="off"><button id="sendChat" type="button">Enviar al chat</button><div class="hint" id="chatStatus">Conectá ERV a una sala para poder enviar mensajes.</div></section><div class="hint">ERV ahora conecta desde este navegador. Mantené esta pestaña abierta mientras juega. Si la cerrás, el bot se desconecta.</div>
 </main>
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/json5.min.js"></script>
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/pako-jszip.min.js"></script>
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/src/api.js"></script>
+<script src="/erv-tactics.js"></script>
 <script>
 const $=id=>document.getElementById(id);
 const COUNTRY_CODES=("AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW").split(" ");
@@ -160,8 +161,16 @@ function think(r){
  ticks++;
  const me=r.currentPlayer,team=teamId(me),ball=point(r.getBall?.(true)||r.getBall?.()),players=Array.isArray(r.state?.players)?r.state.players:[],now=Date.now();
  if(!ball){r.setKeyState(0);return}
- const velocities=new Map(),ballV=previousBall?{x:(ball.x-previousBall.x)/0.18,y:(ball.y-previousBall.y)/0.18}:{x:0,y:0};velocities.set('ball',ballV);previousBall=ball;
- for(const p of players){if(!p?.disc)continue;const pos=point(p.disc);if(!pos)continue;const old=previousPlayers.get(p.id);velocities.set(p.id,old?{x:(pos.x-old.x)/0.18,y:(pos.y-old.y)/0.18}:{x:0,y:0});previousPlayers.set(p.id,pos)}
+ const velocities=new Map();
+ const estimateVelocity=(pos,old)=>{
+  if(!old?.pos||!old?.at)return{x:0,y:0};
+  const dt=Math.max(0.008,Math.min(0.25,(now-old.at)/1000));
+  let x=(pos.x-old.pos.x)/dt,y=(pos.y-old.pos.y)/dt;
+  const speed=Math.hypot(x,y),scale=speed>900?900/speed:1;
+  return{x:x*scale,y:y*scale};
+ };
+ const ballV=estimateVelocity(ball,previousBall);velocities.set('ball',ballV);previousBall={pos:ball,at:now};
+ for(const p of players){if(!p?.disc)continue;const pos=point(p.disc);if(!pos)continue;const old=previousPlayers.get(p.id);velocities.set(p.id,estimateVelocity(pos,old));previousPlayers.set(p.id,{pos,at:now})}
  if(mode==='learn')observe(r,ball,players,velocities);
  if(!me||(team!==1&&team!==2)){role='spectator';r.setKeyState(0);return}
  const mine=point(r.getPlayerDisc?.(r.currentPlayerId,true)||r.getPlayerDisc?.(r.currentPlayerId)||me.disc);if(!mine){r.setKeyState(0);return}
@@ -193,6 +202,44 @@ function think(r){
    }
    return;
   }
+ }
+ if(window.ERVTactics){
+  const tacticalPlayers=players.filter(p=>p&&p.disc).map(p=>({
+   id:p.id,team:teamId(p),pos:point(p.disc),velocity:velocities.get(p.id)||{x:0,y:0}
+  })).filter(p=>p.pos);
+  const decision=window.ERVTactics.decide({
+   team,selfId:r.currentPlayerId,mine,ball,ballVelocity:ballV,
+   mineVelocity:velocities.get(r.currentPlayerId)||{x:0,y:0},
+   players:tacticalPlayers,goalX:420
+  });
+  role=decision.role;
+  const move=direction(decision.target.x-mine.x,decision.target.y-mine.y);
+  const doKick=Boolean(decision.kick&&now-lastKick>300);
+  if(doKick)lastKick=now;
+  r.setKeyState(keys(move.x,move.y,doKick));
+  if(mode==='learn'&&decision.owner){
+   const current={id:decision.owner.id,team:decision.owner.team,x:decision.owner.future?.x??decision.owner.pos?.x??ball.x};
+   if(lastPossessor&&lastPossessor.id!==current.id){
+    if(lastPossessor.team===current.team){
+     saveExample({t:now,kind:'learn_pass',from:lastPossessor.id,to:current.id,team:current.team,completed:true,forward:(current.x-lastPossessor.x)*(team===1?1:-1)>0});
+     learned.passes++;learned.completedPasses++;
+    }else{
+     saveExample({t:now,kind:'learn_turnover',from:lastPossessor.id,to:current.id,team:current.team});
+     learned.turnovers++;
+    }
+    updateLearningStats();
+   }
+   lastPossessor=current;
+   if(current.id===r.currentPlayerId&&now-lastDribbleAt>1500){
+    saveExample({t:now,kind:'learn_dribble',player:r.currentPlayerId,team,progress:(ballV.x)*(team===1?1:-1)});
+    learned.dribbles++;lastDribbleAt=now;updateLearningStats();
+   }
+  }else if(mode==='learn'&&!decision.owner&&now-lastDribbleAt>1800){lastPossessor=null}
+  if(ticks%90===0){
+   document.getElementById('analysis').textContent='Táctica '+(mode==='learn'?'de aprendizaje':'integrada')+' · '+role+' · '+decision.teamSize+' jugadores de tu equipo / '+decision.opponentCount+' rivales. Presión, marcaje, coberturas, pases, regates y protección.';
+   updateLearningStats();
+  }
+  return;
  }
  const attack=team===1?1:-1,goal={x:attack*(Number(neuralPolicy?.goal_x)||430),y:0},horizon=0.34;
  const predict=(p,v,t=horizon)=>({x:p.x+v.x*t,y:p.y+v.y*t});
