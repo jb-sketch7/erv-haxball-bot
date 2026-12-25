@@ -532,12 +532,16 @@
         && bestPass.lane > 27 && !bestPass.blocked;
       const requestedFree = bestPass && bestPass.requested && bestPass.alone
         && bestPass.lane > 25 && !bestPass.blocked;
+      // A clear teammate request is a strong tactical signal, even when the
+      // receiver has a nearby marker; prefer a safe direct/bank lane over ignoring it.
+      const requestedPass = bestPass && bestPass.requested
+        && bestPass.lane > 15 && bestPass.open > 38 && !bestPass.blocked;
       const passIsClearlyBetter = bestPass && (
-        freeRunner || requestedFree ||
+        freeRunner || requestedFree || requestedPass ||
         (bestPass.score > 105 && bestPass.score > (bestShot ? bestShot.score + 8 : 0))
       );
-      const shootNow = closeToGoal && strongShot
-        && (!passIsClearlyBetter || goalDistance < 130 || bestShot.score > bestPass.score + 42);
+      const shootNow = closeToGoal && strongShot && !requestedPass
+        && (!passIsClearlyBetter || goalDistance < 130 || (bestPass && bestShot.score > bestPass.score + 42));
 
       if (ownGoalDistance < 155 || emergencyDanger) {
         if (safePassOut) {
@@ -599,10 +603,53 @@
           dribbleOptions.push({ end, score, lane: lane.minimum });
         }
         dribbleOptions.sort((a, b) => b.score - a.score);
-        aimPoint = dribbleOptions[0].end;
-        role = "dribbling";
-        reason = "conducir por el carril con más espacio y menos rivales";
-        planCount += dribbleOptions.length;
+        const bestCarry = dribbleOptions[0];
+        let bestSelfPass = null;
+        const nearestDefender = opponents.reduce((best,o) =>
+          Math.min(best,dist(o.pos,ballSoon)),Infinity);
+        // In 1v1, a short self-pass is safer than forcing another touch into
+        // the defender. Score the landing zone and the whole passing lane.
+        if (nearestDefender < 112 && (own.length === 1 || pressure < 92)) {
+          for (const angle of [-0.92,-0.68,-0.42,-0.18,0,0.18,0.42,0.68,0.92]) {
+            const direction = {x:attack*Math.cos(angle),y:Math.sin(angle)};
+            for (const length of [72,98,128]) {
+              const end = {
+                x:clamp(ballSoon.x+direction.x*length,-395,395),
+                y:clamp(ballSoon.y+direction.y*length,-170,170)
+              };
+              const forward = (end.x-ballSoon.x)*attack;
+              if (forward < 24) continue;
+              const flight = clamp(length/560,0.13,0.32);
+              const lane = laneSafety(ballSoon,end,flight,opponents,ballAt);
+              const room = closestDistance(opponents,end,flight+0.12);
+              const defenderGap = opponents.reduce((best,o) =>
+                Math.min(best,dist(predictPlayer(o,flight+0.12),end)),Infinity);
+              const score = Math.min(lane.minimum,130)*0.82
+                + Math.min(room,165)*0.82
+                + Math.min(defenderGap,170)*0.36
+                + Math.min(forward,130)*0.28
+                - length*0.12
+                - (lane.blocked?95:0)
+                - (room<48?70:0);
+              if (!bestSelfPass || score > bestSelfPass.score) {
+                bestSelfPass={end,score,lane:lane.minimum,room,forward,length,blocked:lane.blocked};
+              }
+            }
+          }
+        }
+        if (bestSelfPass && !bestSelfPass.blocked && bestSelfPass.room > 58
+          && bestSelfPass.lane > 28 && bestSelfPass.score > bestCarry.score + 16) {
+          aimPoint = bestSelfPass.end;
+          role = "self-pass";
+          reason = "toque corto al espacio libre y carrera para superar al defensor sin perder el control";
+          prediction.selfPassTarget = bestSelfPass.end;
+          prediction.selfPassSpace = Math.round(bestSelfPass.room);
+        } else {
+          aimPoint = bestCarry.end;
+          role = "dribbling";
+          reason = "conducir y esquivar al defensor por el carril con más espacio";
+        }
+        planCount += dribbleOptions.length + (bestSelfPass ? 27 : 0);
       }
 
       // Do not collide/body the defender. Get to the correct side of the ball
@@ -624,9 +671,10 @@
           target = { x: ballSoon.x - aim.x * 28, y: ballSoon.y - aim.y * 28 };
         }
       }
-      if (role === "passing" || role === "bank-passing") {
+      if (role === "passing" || role === "bank-passing" || role === "danger-pass") {
         prediction.receiver = bestPass && bestPass.receiverId;
         prediction.passType = bestPass && bestPass.kind;
+        prediction.passRequested = Boolean(bestPass && bestPass.requested);
       }
       if (role === "shooting") prediction.shotTarget = aimPoint;
     } else if (teammateHasBall) {
