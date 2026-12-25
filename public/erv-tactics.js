@@ -607,9 +607,13 @@
         let bestSelfPass = null;
         const nearestDefender = opponents.reduce((best,o) =>
           Math.min(best,dist(o.pos,ballSoon)),Infinity);
-        // In 1v1, a short self-pass is safer than forcing another touch into
-        // the defender. Score the landing zone and the whole passing lane.
-        if (nearestDefender < 112 && (own.length === 1 || pressure < 92)) {
+        const frontDefenderDistance = opponents.reduce((best,o) => {
+          const forward=(o.pos.x-ballSoon.x)*attack;
+          return forward>-8&&forward<125?Math.min(best,dist(o.pos,ballSoon)):best;
+        },Infinity);
+        // In 1v1, release a controlled diagonal self-pass when the defender
+        // steps into the forward lane instead of repeatedly touching into them.
+        if (frontDefenderDistance < 105 && (own.length === 1 || pressure < 92)) {
           for (const angle of [-0.92,-0.68,-0.42,-0.18,0,0.18,0.42,0.68,0.92]) {
             const direction = {x:attack*Math.cos(angle),y:Math.sin(angle)};
             for (const length of [72,98,128]) {
@@ -637,8 +641,12 @@
             }
           }
         }
+        const oneVsOneEscape = own.length === 1
+          && frontDefenderDistance < 92
+          && bestSelfPass && bestSelfPass.room > 56 && bestSelfPass.lane > 24;
         if (bestSelfPass && !bestSelfPass.blocked && bestSelfPass.room > 58
-          && bestSelfPass.lane > 28 && bestSelfPass.score > bestCarry.score + 16) {
+          && bestSelfPass.lane > 28
+          && (bestSelfPass.score > bestCarry.score + 8 || oneVsOneEscape)) {
           aimPoint = bestSelfPass.end;
           role = "self-pass";
           reason = "toque corto al espacio libre y carrera para superar al defensor sin perder el control";
