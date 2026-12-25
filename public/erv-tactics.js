@@ -16,13 +16,28 @@
     y: clamp(Number(v && v.y) || 0, -650, 650)
   });
 
+  const PLAYER_ACCEL = 0.1;
+  const PLAYER_DAMPING = 0.96;
+  const PLAYER_MAX_SPEED = PLAYER_ACCEL * PLAYER_DAMPING / (1 - PLAYER_DAMPING);
+  const TICKS_PER_SECOND = 60;
+
+  function playerDistanceCovered(ticks, initialSpeed = 0) {
+    const n = Math.max(0, ticks);
+    return PLAYER_MAX_SPEED * n
+      - (PLAYER_MAX_SPEED - clamp(initialSpeed, 0, PLAYER_MAX_SPEED))
+      * PLAYER_DAMPING / (1 - PLAYER_DAMPING)
+      * (1 - Math.pow(PLAYER_DAMPING, n));
+  }
+
   function predictPlayer(player, seconds) {
     const v = safeVelocity(player.velocity);
-    // Momentum fades as the player accelerates, brakes and changes direction.
-    const travelFactor = (1 - Math.exp(-2.25 * Math.max(0, seconds))) / 2.25;
+    const speedPerTick = Math.hypot(v.x, v.y) / TICKS_PER_SECOND;
+    if (speedPerTick < 0.001 || seconds <= 0) return {...player.pos};
+    const direction = unit(v.x, v.y);
+    const travel = playerDistanceCovered(seconds * TICKS_PER_SECOND, speedPerTick);
     return {
-      x: clamp(player.pos.x + v.x * travelFactor, -415, 415),
-      y: clamp(player.pos.y + v.y * travelFactor, -184, 184)
+      x: clamp(player.pos.x + direction.x * travel, -415, 415),
+      y: clamp(player.pos.y + direction.y * travel, -184, 184)
     };
   }
 
@@ -95,9 +110,22 @@
 
   function estimateArrival(player, target) {
     const v = safeVelocity(player.velocity);
-    const d = dist(player.pos, target);
-    const toward = d > 1 ? Math.max(0, dot(v, unit(target.x - player.pos.x, target.y - player.pos.y))) : 0;
-    return Math.max(0, (d - toward * 0.22) / 275);
+    // HaxBall contact is player radius + ball radius, not center-to-center.
+    const remaining = Math.max(0, dist(player.pos, target) - 25);
+    if (remaining <= 0) return 0;
+    const direction = unit(target.x-player.pos.x,target.y-player.pos.y);
+    const initialSpeed = clamp(
+      dot({x:v.x/TICKS_PER_SECOND,y:v.y/TICKS_PER_SECOND},direction),
+      0,PLAYER_MAX_SPEED
+    );
+    let low = 0, high = 240;
+    if (playerDistanceCovered(high,initialSpeed) < remaining) return 4;
+    for (let i=0;i<18;i++) {
+      const mid=(low+high)/2;
+      if(playerDistanceCovered(mid,initialSpeed)>=remaining)high=mid;
+      else low=mid;
+    }
+    return high/TICKS_PER_SECOND;
   }
 
   function closestDistance(players, point, time) {
