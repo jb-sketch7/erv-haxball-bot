@@ -54,7 +54,7 @@ label{display:block;font-size:13px;color:#c6d2eb;margin:17px 0 7px}input{width:1
 <button id="join" type="submit">Entrar a la sala</button><button id="stop" type="button">Desconectar</button>
 </form>
 <div class="status" id="status">Listo. Usá únicamente salas propias, privadas o con permiso del anfitrión.</div>
-<section class="training" id="trainingCenter"><h2>Modelo neuronal y experiencias</h2><label for="mode">Modo de ERV</label><select id="mode"><option value="learn" selected>Jugar y registrar partidas</option><option value="play">Jugar sin registrar</option></select><div class="metrics" id="samples">Cargando conocimientos...</div><div class="metrics" id="analysis">ERV usará sus conocimientos guardados para decidir.</div><div class="hint">ERV combina una política neuronal con observación de compañeros y rivales, y una capa táctica de emergencia para proteger el arco. El entrenamiento PPO busca cooperación mediante autojuego 3v3 y selección de modelos por partidos; Neon conserva el historial de partidas, no entrena pesos por sí solo.</div></section><section class="training"><h2>País de ERV</h2><label for="countrySelect">País seleccionado</label><select id="countrySelect"></select><div class="country-current" id="countryCurrent">🇦🇷 Argentina</div><div class="country-note" id="countryNote">La bandera se envía a HaxBall como código de país de dos letras. Si ERV ya está conectado, desconectalo y volvé a entrar para aplicar el cambio.</div></section><section class="training"><h2>Chat de HaxBall</h2><label for="chatMessage">Mensaje para enviar en la sala</label><input id="chatMessage" maxlength="200" placeholder="Escribí lo que querés que diga ERV..." autocomplete="off"><button id="sendChat" type="button">Enviar al chat</button><div class="hint" id="chatStatus">Conectá ERV a una sala para poder enviar mensajes.</div></section><div class="hint">ERV ahora conecta desde este navegador. Mantené esta pestaña abierta mientras juega. Si la cerrás, el bot se desconecta.</div>
+<section class="training" id="trainingCenter"><h2>Modelo neuronal y experiencias</h2><label for="mode">Modo de ERV</label><select id="mode"><option value="learn" selected>Jugar y registrar partidas</option><option value="play">Jugar sin registrar</option></select><div class="metrics" id="samples">Cargando conocimientos...</div><div class="metrics" id="analysis">ERV usará sus conocimientos guardados para decidir.</div><div class="hint">ERV usa el planificador táctico para decidir movimiento, defensa, pases y tiros. El modelo PPO entrenado queda en evaluación y no controla la partida hasta superar pruebas reales. Neon conserva el historial; no entrena pesos por sí solo.</div></section><section class="training"><h2>País de ERV</h2><label for="countrySelect">País seleccionado</label><select id="countrySelect"></select><div class="country-current" id="countryCurrent">🇦🇷 Argentina</div><div class="country-note" id="countryNote">La bandera se envía a HaxBall como código de país de dos letras. Si ERV ya está conectado, desconectalo y volvé a entrar para aplicar el cambio.</div></section><section class="training"><h2>Chat de HaxBall</h2><label for="chatMessage">Mensaje para enviar en la sala</label><input id="chatMessage" maxlength="200" placeholder="Escribí lo que querés que diga ERV..." autocomplete="off"><button id="sendChat" type="button">Enviar al chat</button><div class="hint" id="chatStatus">Conectá ERV a una sala para poder enviar mensajes.</div></section><div class="hint">ERV ahora conecta desde este navegador. Mantené esta pestaña abierta mientras juega. Si la cerrás, el bot se desconecta.</div>
 </main>
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/json5.min.js"></script>
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/pako-jszip.min.js"></script>
@@ -304,32 +304,14 @@ function think(r){
   const emergencyOverride=decision.role==='own-goal-save'
     ||decision.role==='own-goal-clear'||decision.role==='goal-cover'
     ||decision.role==='supporting-save';
-  let move,doKick;
-  const legacyPolicyCanPlay=neuralPolicy?.obs_dim===16&&liveMates.length===0&&liveOpponents.length===1;
-  if(neuralPolicy&&neuralPolicyStatus==='ready'&&!emergencyOverride&&(neuralPolicy.obs_dim===42||legacyPolicyCanPlay)){
-   if(ticks%4===0||!neuralLastAction.valid){
-    try{
-     neuralLastAction={...neuralAction(buildNeuralObservation(
-      team,r.currentPlayerId,mine,velocities.get(r.currentPlayerId)||{x:0,y:0},
-      ball,ballV,tacticalPlayers
-     )),valid:true};
-    }catch(error){
-     neuralLastAction={dx:0,dy:0,kick:false,valid:false};
-     console.warn('ERV team policy inference:',error);
-    }
-   }
-   if(neuralLastAction.valid){
-    move={x:team===1?neuralLastAction.dx:-neuralLastAction.dx,y:neuralLastAction.dy};
-    doKick=neuralLastAction.kick;
-    role='team-ai-'+decision.role;
-   }
-  }
-  if(!move){
-   neuralLastAction={dx:0,dy:0,kick:false,valid:false};
-   move=direction(decision.target.x-mine.x,decision.target.y-mine.y);
-   doKick=Boolean(decision.kick&&now-lastKick>300);
-   if(doKick)lastKick=now;
-  }
+  // Keep the validated tactical planner in control. The newly trained PPO
+  // policy is experimental: its live actions regressed in real matches, so
+  // it must not override movement, passing, pressing or shooting decisions
+  // until it passes the same in-room evaluation as the tactical baseline.
+  neuralLastAction={dx:0,dy:0,kick:false,valid:false};
+  const move=direction(decision.target.x-mine.x,decision.target.y-mine.y);
+  const doKick=Boolean(decision.kick&&now-lastKick>300);
+  if(doKick)lastKick=now;
   r.setKeyState(keys(move.x,move.y,doKick));
   if(mode==='learn'&&decision.owner){
    const current={id:decision.owner.id,team:decision.owner.team,x:decision.owner.future?.x??decision.owner.pos?.x??ball.x};
