@@ -1,4 +1,4 @@
-name: Train ERV with PPO self-play
+name: Train ERV with cooperative PPO self-play
 
 on:
   workflow_dispatch:
@@ -33,80 +33,70 @@ jobs:
           git clone --depth 1 https://github.com/HaxballGym/HaxballGym.git "$RUNNER_TEMP/haxballgym"
           git clone --depth 1 https://github.com/HaxballGym/WazBot.git "$RUNNER_TEMP/wazbot"
 
-      - name: Install training dependencies
+      - name: Install and configure team-aware training
         working-directory: ${{ runner.temp }}/wazbot
         run: |
           uv python install 3.12
           uv sync
-          mkdir -p models/ckpts
-          # Rename the selector so it cannot shadow Python's stdlib select module.
           mv src/select.py src/select_ckpts.py
-          # Train with a fixed-size, nearest-player team observation for 1v1 through 4v4.
           python - <<'PY'
+          import os
           from pathlib import Path
-          p = Path("$RUNNER_TEMP/haxballgym/haxballgym/haxballgym/env.py")
+          p = Path(os.environ["RUNNER_TEMP"]) / "haxballgym/haxballgym/haxballgym/env.py"
           s = p.read_text()
-          s = s.replace("from .obs import DefaultObs, ObsBuilder", "from .obs import DefaultObs, SharedObs, ObsBuilder")
+          s = s.replace(
+              "from .obs import DefaultObs, ObsBuilder",
+              "from .obs import DefaultObs, SharedObs, ObsBuilder",
+          )
+          s = s.replace(
+              "    VelocityPlayerToBall,\n)",
+              "    VelocityPlayerToBall,\n    TeamSpiritReward, DistanceWeightedAlignment, CrowdingPenalty,\n)",
+          )
           if "obs_builder=DefaultObs()" not in s:
-              raise SystemExit("Could not locate default observation builder")
-          s = s.replace("obs_builder=DefaultObs()", "obs_builder=SharedObs(k_team=3, k_opp=3, pos_coef='auto')", 1)
-          p.write_text(s)
-          PY
-
-      - name: Fine-tune the pretrained policy with PPO self-play
-        working-directory: ${{ runner.temp }}/wazbot
-        env:
-          ERV_INIT_MODEL: ${{ runner.temp }}/wazbot/models/ckpts/it0.pt
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-          p = Path("src/train.py")
-          s = p.read_text()
-          # Team-shared reward: cooperation is learned through team credit assignment,
-          # not a scripted pass sequence or fixed player roles.
-          python - <<'PY'
-          from pathlib import Path
-          p = Path("src/train.py")
-          s = p.read_text()
-          marker = "    env = make_default_env(args.envs, args.red, args.blue, tick_skip=args.tick_skip, stadium=args.stadium)\n"
-          insert = marker + """    from haxballgym import (
-                  CombinedReward, TeamSpiritReward, VelocityPlayerToBall,
-                  VelocityBallToGoal, GoalReward, DistanceWeightedAlignment, CrowdingPenalty
-              )
-              env.reward_fn = TeamSpiritReward(
+              raise SystemExit("Could not find DefaultObs builder")
+          s = s.replace(
+              "obs_builder=DefaultObs()",
+              "obs_builder=SharedObs(k_team=3, k_opp=3, pos_coef='auto')",
+              1,
+          )
+          old = """        reward_fn=CombinedReward(
+                  (VelocityPlayerToBall(), 1.0),
+                  (VelocityBallToGoal(), 1.0),
+                  (GoalReward(), goal_weight),
+              ),"""
+          new = """        reward_fn=TeamSpiritReward(
                   CombinedReward(
                       (VelocityPlayerToBall(), 0.35),
                       (VelocityBallToGoal(), 0.75),
-                      (GoalReward(), 6.0),
+                      (GoalReward(), goal_weight),
                       (DistanceWeightedAlignment(defense=0.55, offense=0.45), 0.35),
                       (CrowdingPenalty(crowd_dist=90.0), 0.08),
                   ),
                   selflessness=0.45,
-              )
-          """
-          if marker not in s:
-              raise SystemExit("Could not locate environment construction")
-          p.write_text(s.replace(marker, insert, 1))
+              ),"""
+          if old not in s:
+              raise SystemExit("Could not find default reward composition")
+          p.write_text(s.replace(old, new, 1))
+          print("Configured SharedObs(3 teammates, 3 opponents) and TeamSpiritReward.")
           PY
-          uv run src/train.py --iters 1600 --envs 96 --red 3 --blue 3 --device cpu --save-every 200
 
-      - name: Select strongest checkpoint head-to-head
+      - name: Train 3v3 self-play policy
+        working-directory: ${{ runner.temp }}/wazbot
+        run: uv run src/train.py --iters 1800 --envs 64 --red 3 --blue 3 --device cpu --save-every 300
+
+      - name: Select strongest 3v3 checkpoint head-to-head
         working-directory: ${{ runner.temp }}/wazbot
         run: |
           python - <<'PY'
           from pathlib import Path
           p = Path("src/select_ckpts.py")
           s = p.read_text()
-          old = """    env = make_default_env(n_envs, 1, 1)
-              obs = env.reset()
-              od = obs.shape[-1]
-              ag = bg = 0
-              for _ in range(steps):
-                  ra = a.act(torch.as_tensor(obs[:, 0:1].reshape(-1, od), dtype=torch.float32)).numpy()
-                  rb = b.act(torch.as_tensor(obs[:, 1:2].reshape(-1, od), dtype=torch.float32)).numpy()
-                  obs, rew, term, trunc = env.step(np.stack([ra, rb], axis=1).reshape(n_envs, 2, 3))
-          """
-          new = """    env = make_default_env(n_envs, 3, 3)
+          start = s.index("@torch.no_grad()\ndef h2h(")
+          end = s.index("\n\ndef main()", start)
+          fn = '''@torch.no_grad()
+          def h2h(a, b, n_envs=128, steps=300):
+              """3v3 head-to-head, with both teams controlled by candidate policies."""
+              env = make_default_env(n_envs, 3, 3)
               obs = env.reset()
               od = obs.shape[-1]
               ag = bg = 0
@@ -114,25 +104,25 @@ jobs:
                   ra = a.act(torch.as_tensor(obs[:, :3].reshape(-1, od), dtype=torch.float32)).numpy().reshape(n_envs, 3, 3)
                   rb = b.act(torch.as_tensor(obs[:, 3:].reshape(-1, od), dtype=torch.float32)).numpy().reshape(n_envs, 3, 3)
                   obs, rew, term, trunc = env.step(np.concatenate([ra, rb], axis=1))
-          """
-          if old not in s:
-              raise SystemExit("Could not locate 1v1 checkpoint evaluator")
-          p.write_text(s.replace(old, new, 1))
+                  sc = env.prev_state.scored
+                  ag += int((sc == BLUE).sum())
+                  bg += int((sc == RED).sum())
+              return ag, bg
+          '''
+          p.write_text(s[:start] + fn + s[end:])
           PY
           uv run src/select_ckpts.py
 
-      - name: Export the selected neural policy for the live browser bot
+      - name: Export the selected shared-observation policy
         working-directory: ${{ runner.temp }}/wazbot
         run: |
-          mkdir -p "$RUNNER_TEMP/haxballgym/rl/checkpoints"
-          cp "$RUNNER_TEMP/wazbot/models/model.pt" "$RUNNER_TEMP/haxballgym/rl/checkpoints/model.pt"
           python - <<'PY'
-          import json
+          import json, os
           from pathlib import Path
           import torch
           from haxballgym import TransitionEngine, SharedObs
-          root = Path("$RUNNER_TEMP/haxballgym")
-          ckpt = Path("$RUNNER_TEMP/wazbot/models/model.pt")
+          root = Path(os.environ["RUNNER_TEMP"]) / "haxballgym"
+          ckpt = Path(os.environ["RUNNER_TEMP"]) / "wazbot/models/model.pt"
           sd = torch.load(ckpt, map_location="cpu", weights_only=True)
           engine = TransitionEngine(1, 3, 3)
           obs_builder = SharedObs(k_team=3, k_opp=3, pos_coef="auto")
@@ -144,7 +134,7 @@ jobs:
               "obs_dim": int(sd["trunk.0.weight"].shape[1]),
               "name": "ERV-3v3-Shared",
               "stadium_name": "classic",
-              "obs_type": "shared-nearest-3v3",
+              "obs_type": "shared-nearest",
               "team_slots": 3,
               "opponent_slots": 3,
               "pos_coef": obs_builder.pos_coef.tolist(),
@@ -157,19 +147,20 @@ jobs:
               "head_k": mat("head_k"),
           }
           if policy["obs_dim"] != 42:
-              raise SystemExit(f"Expected 42 shared observations, got {policy['obs_dim']}")
-          Path("$GITHUB_WORKSPACE/public/erv-policy.json").write_text(json.dumps(policy))
-          print("Exported team policy:", policy["name"], "obs_dim:", policy["obs_dim"], "goal_x:", goal_x)
+              raise SystemExit(f"Expected 42 inputs, got {policy['obs_dim']}")
+          out = Path(os.environ["GITHUB_WORKSPACE"]) / "public/erv-policy.json"
+          out.write_text(json.dumps(policy))
+          print("Exported", policy["name"], "obs_dim", policy["obs_dim"], "pos_coef", policy["pos_coef"])
           PY
 
-      - name: Commit policy only when it changed
+      - name: Commit selected policy
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add public/erv-policy.json
           if git diff --cached --quiet; then
-            echo "Selected policy unchanged; no deploy needed."
+            echo "Policy unchanged; no deploy needed."
           else
-            git commit -m "Update ERV policy after PPO self-play training"
+            git commit -m "Update ERV cooperative 3v3 policy"
             git push
           fi
