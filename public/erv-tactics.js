@@ -465,23 +465,38 @@
     function shotCandidates() {
       const options = [];
       const goalDistance = dist(ballSoon, theirGoal);
-      const goalie = opponents.filter(p => Math.abs(p.pos.x - theirGoal.x) < 145)
-        .sort((a, b) => dist(a.pos, theirGoal) - dist(b.pos, theirGoal))[0] || null;
-      const goalYs = [-37, -27, -17, -8, 0, 8, 17, 27, 37];
+      const goalie = opponents.filter(p => Math.abs(p.pos.x - theirGoal.x) < 175)
+        .sort((a, b) => dist(predictPlayer(a, 0.18), theirGoal) - dist(predictPlayer(b, 0.18), theirGoal))[0] || null;
+      // Sample the full usable mouth, including narrow corners; the best target
+      // is selected by predicted keeper coverage and opponent interception.
+      const mouth = Math.max(18, activeBounds.goalHalf - 8);
+      const goalYs = [-0.92,-0.76,-0.58,-0.38,-0.18,0,0.18,0.38,0.58,0.76,0.92]
+        .map(k => k * mouth);
       for (const y of goalYs) {
         const point = { x: theirGoal.x, y };
-        const flight = clamp(goalDistance / 650, 0.16, 0.85);
+        const flight = clamp(goalDistance / 650, 0.12, 0.95);
         const safety = laneSafety(ballSoon, point, flight, opponents, ballAt);
-        const keeper = goalie ? dist(predictPlayer(goalie, flight), point) : 150;
-        const angleCost = Math.abs(y - ballSoon.y) * 0.12;
-        const score = Math.min(safety.minimum, 125) * 1.05
-          + Math.min(keeper, 150) * 0.72
-          - (safety.blocked ? 70 : 0) - angleCost;
-        options.push({ point, score, lane: safety.minimum, keeper, blocked: safety.blocked, flight });
+        const keeperPos = goalie ? predictPlayer(goalie, flight) : null;
+        const keeperGap = keeperPos ? dist(keeperPos, point) : 220;
+        const keeperAwayFromLine = goalie ? Math.max(0, dist(keeperPos, theirGoal) - 28) : 180;
+        const angleCost = Math.abs(y - ballSoon.y) * 0.075;
+        const distanceCost = Math.max(0, goalDistance - 230) * 0.055;
+        const cornerBonus = Math.abs(y) > mouth * 0.68 ? 9 : 0;
+        const emptyNetBonus = !goalie ? 88 : 0;
+        const keeperOutBonus = goalie && keeperAwayFromLine > 75 ? 42 : 0;
+        const score = Math.min(safety.minimum, 150) * 1.02
+          + Math.min(keeperGap, 190) * 0.82
+          + emptyNetBonus + keeperOutBonus + cornerBonus
+          - angleCost - distanceCost
+          - (safety.blocked ? 105 : 0);
+        options.push({
+          point, score, lane: safety.minimum, keeper: keeperGap,
+          keeperAway: keeperAwayFromLine, hasGoalie: Boolean(goalie),
+          blocked: safety.blocked, flight
+        });
       }
       return options.sort((a, b) => b.score - a.score);
     }
-
     if (ownGoalIncoming) {
       if (selfCanSave && ownGoalSavePoint) {
         target = ownGoalSavePoint;
@@ -548,10 +563,15 @@
       const goalie = opponents.filter(p => Math.abs(p.pos.x - theirGoal.x) < 145)
         .sort((a,b)=>dist(a.pos,theirGoal)-dist(b.pos,theirGoal))[0] || null;
       const goalieGap = goalie ? dist(predictPlayer(goalie,0.22),theirGoal) : 180;
-      const closeToGoal = goalDistance < 430;
+      const closeToGoal = goalDistance < 560;
       const strongShot = bestShot && !bestShot.blocked
-        && bestShot.lane > 17 && bestShot.score > 58;
+        && bestShot.lane > 22 && bestShot.score > 92;
       const keeperOut = Boolean(goalie && goalieGap > 72);
+      const emptyNetShot = Boolean(bestShot && !bestShot.hasGoalie
+        && !bestShot.blocked && bestShot.lane > 30 && goalDistance < 620);
+      const keeperBeatenShot = Boolean(bestShot && bestShot.hasGoalie
+        && bestShot.keeper > 66 && bestShot.lane > 28 && !bestShot.blocked
+        && goalDistance < 500);
       const soloShotWindow = closeToGoal && nearestOpponentToBall > 78
         && strongShot && (keeperOut || bestShot.keeper > 62 || bestShot.lane > 48);
       const teammateInFrontOfGoal = bestPass
@@ -581,10 +601,17 @@
         (safeAvailablePass && bestPass.score > 48
           && (pressure > 48 || bestPass.forward > 24 || bestPass.open > 82))
       );
-      const shootNow = (soloShotWindow || (closeToGoal && strongShot))
+      // A genuinely open net is a high-value, time-sensitive chance.
+      // Do not let a low-value sideways pass or another dribble override it.
+      const shotClearlyWins = bestShot && (
+        emptyNetShot || keeperBeatenShot || soloShotWindow
+        || (closeToGoal && strongShot && bestShot.score >= (bestPass ? bestPass.score - 8 : 0))
+      );
+      const shootNow = Boolean(shotClearlyWins)
         && !requestedPass && !keeperDrawPass
-        && (!passIsClearlyBetter || (!teammateInFrontOfGoal && goalDistance < 130)
-          || (bestPass && bestShot.score > bestPass.score + 42));
+        && (!passIsClearlyBetter || emptyNetShot || keeperBeatenShot
+          || (!teammateInFrontOfGoal && goalDistance < 170)
+          || (bestPass && bestShot.score > bestPass.score + 12));
 
       if (ownGoalDistance < 155 || emergencyDanger) {
         if (safePassOut) {
