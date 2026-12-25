@@ -674,6 +674,50 @@
         }
         dribbleOptions.sort((a, b) => b.score - a.score);
         const bestCarry = dribbleOptions[0];
+
+        // 1v1 skill layer inspired by HaxballGym's self-play approach:
+        // evaluate deceptive lateral exits against the defender's predicted
+        // movement, instead of always selecting the straightest carry.
+        let bestFeint = null;
+        if (own.length === 1 && opponents.length === 1 && frontDefenderDistance < 132) {
+          const defender = opponents[0];
+          const defenderNow = defender.pos;
+          const defenderSoon = predictPlayer(defender, 0.22);
+          const defenderMotion = unit(defenderSoon.x - defenderNow.x, defenderSoon.y - defenderNow.y);
+          for (const side of [-1, 1]) {
+            for (const length of [82, 108, 132]) {
+              const exitDirection = unit(attack * 0.76, side * 0.66);
+              const exit = {
+                x: boundX(ballSoon.x + exitDirection.x * length, 25),
+                y: boundY(ballSoon.y + exitDirection.y * length, 18)
+              };
+              const fakeDirection = unit(attack * 0.92, -side * 0.38);
+              const fakePoint = {
+                x: boundX(ballSoon.x + fakeDirection.x * 34, 24),
+                y: boundY(ballSoon.y + fakeDirection.y * 34, 18)
+              };
+              const flight = clamp(length / 560, 0.16, 0.38);
+              const lane = laneSafety(ballSoon, exit, flight, opponents, ballAt);
+              const exitSpace = closestDistance(opponents, exit, flight + 0.12);
+              const predictedDefender = predictPlayer(defender, flight);
+              const defenderToExit = dist(predictedDefender, exit);
+              const defenderCommit = dot(defenderMotion, unit(fakePoint.x - defenderNow.x, fakePoint.y - defenderNow.y));
+              const forward = (exit.x - ballSoon.x) * attack;
+              const score = Math.min(lane.minimum, 140) * 0.92
+                + Math.min(exitSpace, 170) * 0.92
+                + Math.min(defenderToExit, 180) * 0.58
+                + Math.min(forward, 150) * 0.30
+                + Math.max(0, defenderCommit) * 24
+                - (lane.blocked ? 92 : 0)
+                - (exitSpace < 42 ? 72 : 0)
+                - length * 0.08;
+              if (!bestFeint || score > bestFeint.score) {
+                bestFeint = { exit, fakePoint, score, lane: lane.minimum, exitSpace, side, length, blocked: lane.blocked };
+              }
+            }
+          }
+        }
+
         let bestSelfPass = null;
         const nearestDefender = opponents.reduce((best,o) =>
           Math.min(best,dist(o.pos,ballSoon)),Infinity);
@@ -730,7 +774,18 @@
           && bestSelfPass && bestSelfPass.room > 56 && bestSelfPass.lane > 24;
         const directSelfPassGood=bestSelfPass&&!bestSelfPass.blocked
           && bestSelfPass.room>58&&bestSelfPass.lane>28;
-        if (directSelfPassGood
+        const smartFeintGood = bestFeint && !bestFeint.blocked
+          && bestFeint.lane > 25 && bestFeint.exitSpace > 54
+          && bestFeint.score > bestCarry.score + 22
+          && (!bestSelfPass || bestFeint.score > bestSelfPass.score + 8);
+        if (smartFeintGood) {
+          aimPoint = bestFeint.exit;
+          role = "feinting";
+          reason = "amague de cuerpo y salida diagonal por el lado opuesto al cierre del defensor";
+          prediction.feintExit = bestFeint.exit;
+          prediction.feintSide = bestFeint.side;
+          prediction.feintSpace = Math.round(bestFeint.exitSpace);
+        } else if (directSelfPassGood
           && (bestSelfPass.score > bestCarry.score + 8 || oneVsOneEscape)) {
           aimPoint = bestSelfPass.end;
           role = "self-pass";
@@ -749,7 +804,7 @@
           role = "dribbling";
           reason = "conducir y esquivar al defensor por el carril con más espacio";
         }
-        planCount += dribbleOptions.length + (bestSelfPass ? 27 : 0);
+        planCount += dribbleOptions.length + (bestSelfPass ? 27 : 0) + (bestFeint ? 6 : 0);
       }
 
       // Do not collide/body the defender. Get to the correct side of the ball
