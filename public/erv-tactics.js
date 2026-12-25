@@ -525,9 +525,26 @@
       const safePassOut = bestPass && own.length > 1
         && bestPass.lane > 30 && bestPass.open > 62
         && bestPass.forward > 18 && !bestPass.blocked;
-      const closeToGoal = goalDistance < 350;
+      const nearestOpponentToBall = closestDistance(opponents, ballSoon, 0.18);
+      const goalie = opponents.filter(p => Math.abs(p.pos.x - theirGoal.x) < 145)
+        .sort((a,b)=>dist(a.pos,theirGoal)-dist(b.pos,theirGoal))[0] || null;
+      const goalieGap = goalie ? dist(predictPlayer(goalie,0.22),theirGoal) : 180;
+      const closeToGoal = goalDistance < 430;
       const strongShot = bestShot && !bestShot.blocked
-        && bestShot.lane > 25 && bestShot.score > 70;
+        && bestShot.lane > 17 && bestShot.score > 58;
+      const keeperOut = Boolean(goalie && goalieGap > 72);
+      const soloShotWindow = closeToGoal && nearestOpponentToBall > 78
+        && strongShot && (keeperOut || bestShot.keeper > 62 || bestShot.lane > 48);
+      const teammateInFrontOfGoal = bestPass && bestPass.unmarkedRunner
+        && bestPass.forward > 75
+        && Math.abs(bestPass.point.y) < 105
+        && dist(bestPass.point,theirGoal) < 235;
+      const keeperPulledOut = Boolean(goalie && (
+        dist(predictPlayer(goalie,0.22),theirGoal) > 88
+        || dist(predictPlayer(goalie,0.22),ballSoon) < 78
+      ));
+      const keeperDrawPass = teammateInFrontOfGoal && keeperPulledOut
+        && bestPass.lane > 18 && !bestPass.blocked;
       const freeRunner = bestPass && bestPass.unmarkedRunner && bestPass.forward > 65
         && bestPass.lane > 27 && !bestPass.blocked;
       const requestedFree = bestPass && bestPass.requested && bestPass.alone
@@ -537,11 +554,13 @@
       const requestedPass = bestPass && bestPass.requested
         && bestPass.lane > 15 && bestPass.open > 38 && !bestPass.blocked;
       const passIsClearlyBetter = bestPass && (
-        freeRunner || requestedFree || requestedPass ||
+        freeRunner || requestedFree || requestedPass || keeperDrawPass ||
         (bestPass.score > 105 && bestPass.score > (bestShot ? bestShot.score + 8 : 0))
       );
-      const shootNow = closeToGoal && strongShot && !requestedPass
-        && (!passIsClearlyBetter || goalDistance < 130 || (bestPass && bestShot.score > bestPass.score + 42));
+      const shootNow = (soloShotWindow || (closeToGoal && strongShot))
+        && !requestedPass && !keeperDrawPass
+        && (!passIsClearlyBetter || (!teammateInFrontOfGoal && goalDistance < 130)
+          || (bestPass && bestShot.score > bestPass.score + 42));
 
       if (ownGoalDistance < 155 || emergencyDanger) {
         if (safePassOut) {
@@ -670,7 +689,7 @@
         x: ball.x - aim.x * 31,
         y: ball.y - aim.y * 31
       };
-      if (playerBallDistance < 38 && alignment > 0.68) {
+      if (playerBallDistance < 43 && alignment > 0.30) {
         kick = true;
         target = { x: ball.x + aim.x * 95, y: ball.y + aim.y * 95 };
       } else {
