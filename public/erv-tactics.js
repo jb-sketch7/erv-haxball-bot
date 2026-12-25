@@ -419,7 +419,7 @@
       reason = "moverse a un espacio adelantado sin tapar al compañero con la pelota";
       planCount = 7;
     } else if (theyHaveBall || opponentFirst) {
-      if (goalCoverDuty && dist(mine, ball) > 58) {
+      if (goalCoverDuty && dist(mine, ball) > 40) {
         // Keep one player on the goal line/central lane. Only the other defender
         // is free to press, so the room is not left open behind the ball.
         target = {
@@ -499,6 +499,9 @@
 
     const lookTime = clamp(ownEta[0] ? ownEta[0].eta : 0.24, 0.08, 0.6);
     prediction.lookPoint = ballAt(lookTime);
+    prediction.lookFrom = {x:mine.x,y:mine.y};
+    prediction.lookVector = unit(prediction.lookPoint.x-mine.x,prediction.lookPoint.y-mine.y);
+    prediction.lookAngle = Math.atan2(prediction.lookVector.y,prediction.lookVector.x);
     prediction.lookTime = Number(lookTime.toFixed(2));
     prediction.ballTrail = [{t:0,pos:ball}, ...ballSamples.map(s=>({t:s.t,pos:s.pos}))];
     prediction.exactPhysics = ballSamples.length >= 3;
