@@ -54,7 +54,7 @@ label{display:block;font-size:13px;color:#c6d2eb;margin:17px 0 7px}input{width:1
 <button id="join" type="submit">Entrar a la sala</button><button id="stop" type="button">Desconectar</button>
 </form>
 <div class="status" id="status">Listo. Usá únicamente salas propias, privadas o con permiso del anfitrión.</div>
-<section class="training" id="trainingCenter" hidden><h2>Centro de entrenamiento</h2><label for="mode">Modo de ERV</label><select id="mode"><option value="play">Jugar · usar conocimientos</option><option value="learn">Aprender jugando · jugar y observar</option></select><div class="metrics" id="samples">Cargando conocimientos...</div><div class="metrics" id="analysis">ERV usará sus conocimientos guardados para decidir.</div><div class="hint">ERV ya incluye tácticas base para todos los formatos: presión coordinada, marcaje, cobertura, anticipación, pase, regate, protección y despeje. Aprender jugando añade experiencias; Jugar pausa los registros y conserva lo aprendido.</div></section><section class="training"><h2>País de ERV</h2><label for="countrySelect">País seleccionado</label><select id="countrySelect"></select><div class="country-current" id="countryCurrent">🇦🇷 Argentina</div><div class="country-note" id="countryNote">La bandera se envía a HaxBall como código de país de dos letras. Si ERV ya está conectado, desconectalo y volvé a entrar para aplicar el cambio.</div></section><section class="training"><h2>Chat de HaxBall</h2><label for="chatMessage">Mensaje para enviar en la sala</label><input id="chatMessage" maxlength="200" placeholder="Escribí lo que querés que diga ERV..." autocomplete="off"><button id="sendChat" type="button">Enviar al chat</button><div class="hint" id="chatStatus">Conectá ERV a una sala para poder enviar mensajes.</div></section><div class="hint">ERV ahora conecta desde este navegador. Mantené esta pestaña abierta mientras juega. Si la cerrás, el bot se desconecta.</div>
+<section class="training" id="trainingCenter"><h2>Aprendizaje automático</h2><label for="mode">Modo de ERV</label><select id="mode"><option value="learn" selected>Aprender jugando · automático</option><option value="play">Jugar · pausar el aprendizaje</option></select><div class="metrics" id="samples">Cargando conocimientos...</div><div class="metrics" id="analysis">ERV usará sus conocimientos guardados para decidir.</div><div class="hint">Al entrar a una sala, ERV observa automáticamente posiciones, trayectorias, posesiones, pases, regates y pérdidas. Las experiencias se guardan en Neon. Esto registra y analiza partidas; no significa que se estén actualizando pesos de una red neuronal.</div></section><section class="training"><h2>País de ERV</h2><label for="countrySelect">País seleccionado</label><select id="countrySelect"></select><div class="country-current" id="countryCurrent">🇦🇷 Argentina</div><div class="country-note" id="countryNote">La bandera se envía a HaxBall como código de país de dos letras. Si ERV ya está conectado, desconectalo y volvé a entrar para aplicar el cambio.</div></section><section class="training"><h2>Chat de HaxBall</h2><label for="chatMessage">Mensaje para enviar en la sala</label><input id="chatMessage" maxlength="200" placeholder="Escribí lo que querés que diga ERV..." autocomplete="off"><button id="sendChat" type="button">Enviar al chat</button><div class="hint" id="chatStatus">Conectá ERV a una sala para poder enviar mensajes.</div></section><div class="hint">ERV ahora conecta desde este navegador. Mantené esta pestaña abierta mientras juega. Si la cerrás, el bot se desconecta.</div>
 </main>
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/json5.min.js"></script>
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/pako-jszip.min.js"></script>
@@ -91,7 +91,7 @@ function initCountrySelector(){
 initCountrySelector();
 const form=$('form'),statusBox=$('status'),joinBtn=$('join');
 let joined=null,pending=null,active=false,ticks=0,lastKick=0,lastReport=0,role='waiting',roomId=null;
-let mode='play',lastSample=0;
+let mode='learn',lastSample=0;
 const passRequests=new Map(), requestSignals=new Map();
 function registerPassRequest(id,message){
  const raw=String(message||'').trim().toLowerCase();
@@ -116,7 +116,7 @@ let neuralPolicy=null;
 const learned={passes:0,completedPasses:0,dribbles:0,turnovers:0,observations:0};
 const previousPlayers=new Map();let previousBall=null,lastPossessor=null,lastDribbleAt=0,lastRemoteLoad=0;
 function updateLearningStats(){const rate=learned.passes?Math.round(learned.completedPasses/learned.passes*100):0;document.getElementById('samples').textContent=learned.observations+' observaciones · '+learned.passes+' pases ('+rate+'% completados) · '+learned.dribbles+' regates · '+learned.turnovers+' pérdidas · '+uploadedCount+' eventos en Neon'}
-async function loadRemoteKnowledge(){try{const r=await fetch('/api/training/knowledge');if(!r.ok)return;const d=await r.json(),v=d.stats||{};learned.observations=Number(v.observations)||0;learned.passes=Number(v.passes)||0;learned.completedPasses=Number(v.completedPasses)||0;learned.dribbles=Number(v.dribbles)||0;learned.turnovers=Number(v.turnovers)||0;uploadedCount=Number(d.total)||0;lastRemoteLoad=Date.now();updateLearningStats();document.getElementById('analysis').textContent='Conocimientos recuperados de Neon. ERV puede jugar con lo aprendido.'}catch(e){console.warn('No se pudo cargar el aprendizaje remoto',e)}}
+async function loadRemoteKnowledge(){try{const r=await fetch('/api/training/knowledge');if(!r.ok)return;const d=await r.json(),v=d.stats||{};learned.observations=Number(v.observations)||0;learned.passes=Number(v.passes)||0;learned.completedPasses=Number(v.completedPasses)||0;learned.dribbles=Number(v.dribbles)||0;learned.turnovers=Number(v.turnovers)||0;uploadedCount=Number(d.total)||0;lastRemoteLoad=Date.now();updateLearningStats();document.getElementById('analysis').textContent='Historial recuperado de Neon. El registro automático se activará al entrar a una sala.'}catch(e){console.warn('No se pudo cargar el aprendizaje remoto',e)}}
 loadRemoteKnowledge();
 const DATA_KEY='erv_training_examples_v1';
 const trainingQueue=[];
@@ -132,13 +132,13 @@ async function flushTraining(){
     document.getElementById('analysis').textContent='Entrenamiento sincronizado en Neon: '+uploadedCount+' eventos guardados en la nube.';
   }catch(error){trainingQueue.unshift(...batch);if(trainingQueue.length>1000)trainingQueue.length=1000;console.warn('ERV cloud training:',error)}
 }
-setInterval(flushTraining,5000);
+setInterval(flushTraining,15000);
 function loadExamples(){try{return JSON.parse(localStorage.getItem(DATA_KEY)||'[]')}catch(_){return []}}
 let examples=loadExamples();
 function saveExample(item){examples.push(item);trainingQueue.push(item);if(examples.length>12000)examples=examples.slice(-12000);if(trainingQueue.length>1000)trainingQueue.shift();try{localStorage.setItem(DATA_KEY,JSON.stringify(examples))}catch(_){say('Almacenamiento lleno; exportá los datos.')}document.getElementById('samples').textContent=examples.length+' situaciones guardadas · '+uploadedCount+' en la nube'}
-function observe(r,ball,players,velocities){const now=Date.now();if(now-lastSample<180||!ball)return;lastSample=now;const ps=players.filter(p=>p&&p.disc).map(p=>({id:p.id,team:teamId(p),pos:point(p.disc,false),velocity:velocities.get(p.id)||{x:0,y:0}})).filter(p=>p.pos);if(!ps.length)return;saveExample({t:now,kind:'observation',ball,ballVelocity:velocities.get('ball')||{x:0,y:0},players:ps});learned.observations++;if(ticks%90===0){updateLearningStats();document.getElementById('analysis').textContent='Aprendiendo de '+ps.length+' jugadores: posiciones, desplazamientos y trayectorias.'}}
+function observe(r,ball,players,velocities){const now=Date.now();if(now-lastSample<900||!ball)return;lastSample=now;const ps=players.filter(p=>p&&p.disc).map(p=>({id:p.id,team:teamId(p),pos:point(p.disc,false),velocity:velocities.get(p.id)||{x:0,y:0}})).filter(p=>p.pos);if(!ps.length)return;saveExample({t:now,kind:'observation',ball,ballVelocity:velocities.get('ball')||{x:0,y:0},players:ps});learned.observations++;if(ticks%90===0){updateLearningStats();document.getElementById('analysis').textContent='Aprendiendo de '+ps.length+' jugadores: posiciones, desplazamientos y trayectorias.'}}
 document.getElementById('samples').textContent=examples.length+' situaciones guardadas';
-document.getElementById('mode').addEventListener('change',e=>{mode=e.target.value;document.getElementById('analysis').textContent=mode==='learn'?'Aprender jugando: ERV juega y registra lo que ocurre.':'Modo jugar: aprendizaje pausado; ERV usa únicamente conocimientos guardados.';if(joined)joined.setKeyState(0);});
+document.getElementById('analysis').textContent='Aprendizaje automático listo. Entrá a una sala para que ERV observe y guarde experiencias.';document.getElementById('mode').addEventListener('change',e=>{mode=e.target.value;document.getElementById('analysis').textContent=mode==='learn'?'Aprender jugando: ERV juega y registra lo que ocurre.':'Modo jugar: aprendizaje pausado; ERV usa únicamente conocimientos guardados.';if(joined)joined.setKeyState(0);});
 // El aprendizaje se conserva en Neon; no se requiere exportación manual.
 // El historial persistente no se borra desde el panel público.
 function say(s){statusBox.textContent=s}
@@ -315,7 +315,7 @@ storage:{player_name:name,avatar,geo:playerGeo},
 onConnInfo:info=>{report({connection:typeof info==='string'?info:JSON.stringify(info)})},
 onOpen:r=>{
 joined=r;pending=null;active=true;joinBtn.disabled=false;
-say('Conectado. Elegí un modo en el Centro de entrenamiento.');
+say(mode==='learn'?'Conectado. Aprendizaje automático activo: ERV está observando la partida.':'Conectado. Modo jugar: aprendizaje pausado.');
 r.onPlayerChat=(playerId,message)=>registerPassRequest(playerId,message);
 r.onPlayerLeave=(player)=>{passRequests.delete(player?.id);requestSignals.delete(player?.id)};
 r.onGameTick=()=>{try{think(r);report({status:'connected',roomConnected:true,roomConfigured:true,roomId,botName:name,avatar,ticks,role,error:null})}catch(err){console.error('ERV tick:',err)}};
