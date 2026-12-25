@@ -59,14 +59,14 @@ jobs:
               "obs_builder=SharedObs(k_team=3, k_opp=3, pos_coef='auto')",
               1,
           )
-          old = "\\n".join([
+          old = "\n".join([
               "        reward_fn=CombinedReward(",
               "            (VelocityPlayerToBall(), 1.0),",
               "            (VelocityBallToGoal(), 1.0),",
               "            (GoalReward(), goal_weight),",
               "        ),",
           ])
-          new = "\\n".join([
+          new = "\n".join([
               "        reward_fn=TeamSpiritReward(",
               "            CombinedReward(",
               "                (VelocityPlayerToBall(), 0.35),",
@@ -90,7 +90,7 @@ jobs:
           from pathlib import Path
           p = Path("src/train.py")
           s = p.read_text()
-          marker = "    model = Policy(obs_dim, n_acts).to(dev)\\n"
+          marker = "    model = Policy(obs_dim, n_acts).to(dev)\n"
           addition = marker + """    (Path(args.out) / "ckpts").mkdir(parents=True, exist_ok=True)
               torch.save(model.state_dict(), Path(args.out) / "ckpts" / "it0.pt")
           """
