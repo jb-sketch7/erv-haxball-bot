@@ -255,18 +255,45 @@ function readFieldBounds(r){
  for(const get of [()=>r?.getStadium?.(),()=>r?.getCurrentStadium?.(),()=>r?.stadium,()=>r?.state?.stadium,()=>r?.state?.gameState?.stadium]){
   try{const value=get();if(value&&typeof value==='object')candidates.push(value)}catch(_){}
  }
+ const asPoint=(value)=>{
+  if(!value)return null;
+  const x=Array.isArray(value)?Number(value[0]):Number(value.x);
+  const y=Array.isArray(value)?Number(value[1]):Number(value.y);
+  return Number.isFinite(x)&&Number.isFinite(y)?{x,y}:null;
+ };
  for(const stadium of candidates){
+  const vertices=Array.isArray(stadium.vertexes)?stadium.vertexes:
+    (Array.isArray(stadium.vertices)?stadium.vertices:[]);
   const pts=[];
-  const add=p=>{if(!p)return;const x=Array.isArray(p)?Number(p[0]):Number(p.x),y=Array.isArray(p)?Number(p[1]):Number(p.y);if(Number.isFinite(x)&&Number.isFinite(y))pts.push({x,y})};
-  for(const key of ['vertexes','vertices','discs','goals','segments']){
-   const arr=stadium[key];if(!Array.isArray(arr))continue;
-   for(const item of arr){if(key==='segments'){add(item?.v0);add(item?.v1);add(item?.p0);add(item?.p1)}else add(item)}
+  const add=value=>{const p=asPoint(value);if(p)pts.push(p)};
+  const resolve=value=>{
+   if(Number.isInteger(value)&&value>=0&&value<vertices.length)return asPoint(vertices[value]);
+   return asPoint(value);
+  };
+  for(const vertex of vertices)add(vertex);
+  // HaxBall stadium segments/goals often store vertex indices, not coordinates.
+  for(const segment of Array.isArray(stadium.segments)?stadium.segments:[]){
+   add(resolve(segment?.v0));add(resolve(segment?.v1));
+   add(resolve(segment?.p0));add(resolve(segment?.p1));
   }
+  let goalHalf=0;
+  for(const goal of Array.isArray(stadium.goals)?stadium.goals:[]){
+   const a=resolve(goal?.p0??goal?.v0??goal?.[0]);
+   const b=resolve(goal?.p1??goal?.v1??goal?.[1]);
+   if(a&&b)goalHalf=Math.max(goalHalf,Math.abs(a.y),Math.abs(b.y));
+   add(a);add(b);
+  }
+  // Include geometry discs only as a fallback; goal/net discs can extend
+  // beyond the playable field and must not define its touchline.
+  if(!pts.length)for(const disc of Array.isArray(stadium.discs)?stadium.discs:[])add(disc?.pos||disc);
   let halfX=pts.length?Math.max(...pts.map(p=>Math.abs(p.x))):0;
   let halfY=pts.length?Math.max(...pts.map(p=>Math.abs(p.y))):0;
   halfX=Math.max(halfX,Number(stadium.width)||0);
   halfY=Math.max(halfY,Number(stadium.height)||0);
-  if(halfX>=150&&halfY>=75)return{halfX:Math.min(halfX,1400),halfY:Math.min(halfY,700),goalHalf:43};
+  if(halfX>=150&&halfY>=75){
+   return{halfX:Math.min(halfX,1400),halfY:Math.min(halfY,700),
+    goalHalf:goalHalf>=18?Math.min(goalHalf,120):43};
+  }
  }
  return{halfX:420,halfY:187,goalHalf:43};
 }
