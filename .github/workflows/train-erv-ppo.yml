@@ -97,11 +97,31 @@ jobs:
           if marker not in s:
               raise SystemExit("Could not find PPO model initialization")
           p.write_text(s.replace(marker, addition, 1))
+          # Allow curriculum stages to continue from the previous stage's weights.
+          s = p.read_text()
+          arg = '    ap.add_argument("--iters", type=int, default=4000)\\n'
+          if arg not in s:
+              raise SystemExit("Could not add curriculum init argument")
+          s = s.replace(arg, arg + '    ap.add_argument("--init", default=None, help="initial policy weights for curriculum transfer")\\n', 1)
+          load_marker = '    model = Policy(obs_dim, n_acts).to(dev)\\n'
+          if load_marker not in s:
+              raise SystemExit("Could not find policy init for curriculum transfer")
+          s = s.replace(load_marker, load_marker + '    if args.init:\\n        model.load_state_dict(torch.load(args.init, map_location=dev, weights_only=True))\\n', 1)
+          p.write_text(s)
           PY
 
-      - name: Train 3v3 self-play policy
+      - name: Train progressive HaxBall curriculum (1v1 to 4v4)
         working-directory: ${{ runner.temp }}/wazbot
-        run: uv run --no-sync src/train.py --iters 1800 --envs 64 --red 3 --blue 3 --device cpu --save-every 300
+        run: |
+          set -euo pipefail
+          # Same 42-feature shared observation in every stage. Transfer weights
+          # across team sizes so the policy learns solo control before team play.
+          uv run --no-sync src/train.py --iters 450 --envs 64 --red 1 --blue 1 --device cpu --save-every 150 --out models/curriculum-1v1
+          uv run --no-sync src/train.py --iters 450 --envs 64 --red 2 --blue 2 --device cpu --save-every 150 --init models/curriculum-1v1/model.pt --out models/curriculum-2v2
+          uv run --no-sync src/train.py --iters 900 --envs 64 --red 3 --blue 3 --device cpu --save-every 150 --init models/curriculum-2v2/model.pt --out models
+          uv run --no-sync src/train.py --iters 450 --envs 64 --red 4 --blue 4 --device cpu --save-every 150 --init models/model.pt --out models/curriculum-4v4
+          # Keep the final curriculum weights as candidate for multi-format evaluation.
+          cp models/curriculum-4v4/model.pt models/model.pt
 
       - name: Select strongest 3v3 checkpoint head-to-head
         working-directory: ${{ runner.temp }}/wazbot
