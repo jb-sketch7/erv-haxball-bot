@@ -52,8 +52,10 @@
     }
 
     function exactAt(seconds) {
-      if (seconds <= samples[0].t) {
-        return lerp(ball, samples[0].pos, clamp(seconds / samples[0].t, 0, 1));
+      const first = samples[0];
+      const last = samples[samples.length - 1];
+      if (seconds <= first.t) {
+        return lerp(ball, first.pos, clamp(seconds / first.t, 0, 1));
       }
       for (let i = 1; i < samples.length; i++) {
         const before = samples[i - 1], after = samples[i];
@@ -61,20 +63,22 @@
           return lerp(before.pos, after.pos, clamp((seconds - before.t) / (after.t - before.t), 0, 1));
         }
       }
-      const last = samples[samples.length - 1];
-      const prev = samples.length > 1 ? samples[samples.length - 2] : {t:0,pos:ball};
-      const dt = Math.max(0.001, last.t - prev.t);
-      const vx = clamp((last.pos.x - prev.pos.x) / dt, -650, 650);
-      const vy = clamp((last.pos.y - prev.pos.y) / dt, -650, 650);
-      const extra = Math.min(0.2, seconds - last.t);
-      return {x:last.pos.x + vx * extra, y:last.pos.y + vy * extra};
+      // Keep the true engine forecast anchored at its exact horizon, then let
+      // the damped physics estimator carry the trajectory beyond 180 ms.
+      const base = fallback(seconds);
+      const baseAtHorizon = fallback(last.t);
+      const decay = Math.exp(-1.8 * Math.max(0, seconds - last.t));
+      return {
+        x: base.x + (last.pos.x - baseAtHorizon.x) * decay,
+        y: base.y + (last.pos.y - baseAtHorizon.y) * decay
+      };
     }
 
     function at(seconds) {
       const key = Math.round(clamp(seconds, 0, 2) * 100);
       if (cache.has(key)) return cache.get(key);
       const total = key / 100;
-      const result = samples.length >= 2 ? exactAt(total) : fallback(total);
+      const result = samples.length >= 1 ? exactAt(total) : fallback(total);
       cache.set(key, result);
       return result;
     }
@@ -510,8 +514,8 @@
     prediction.lookVector = unit(prediction.lookPoint.x-mine.x,prediction.lookPoint.y-mine.y);
     prediction.lookAngle = Math.atan2(prediction.lookVector.y,prediction.lookVector.x);
     prediction.lookTime = Number(lookTime.toFixed(2));
-    prediction.ballTrail = [{t:0,pos:ball}, ...ballSamples.map(s=>({t:s.t,pos:s.pos}))];
-    prediction.exactPhysics = ballSamples.length >= 3;
+    prediction.ballTrail = [{t:0,pos:ball}, ...[0.06,0.12,0.18].map(t=>({t,pos:ballAt(t)}))];
+    prediction.exactPhysics = ballSamples.length >= 1;
     prediction.plannedAlternatives = planCount;
     prediction.pressure = Number.isFinite(pressure) ? Math.round(pressure) : null;
     prediction.bestOwnArrival = ownEta[0] ? Number(ownEta[0].eta.toFixed(2)) : null;
