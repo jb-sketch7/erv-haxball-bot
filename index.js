@@ -74,6 +74,16 @@ countrySelect.addEventListener("change",renderCountry);renderCountry();
 const form=$('form'),statusBox=$('status'),joinBtn=$('join');
 let joined=null,pending=null,active=false,ticks=0,lastKick=0,lastReport=0,role='waiting',roomId=null;
 let mode='play',lastSample=0;
+const passRequests=new Map(), requestSignals=new Map();
+function registerPassRequest(id,message){
+ const text=String(message||'').trim().toLowerCase();
+ const now=Date.now();
+ const explicit=/(pas(a|á)me|pas(a|á)la|d(a|á)me|pasa|pasá|pate(a|á)|para patear|shoot|I'm open|solo|ac[aá])/.test(text);
+ const xOnly=/^x+$/.test(text);
+ if(explicit){passRequests.set(id,{id,until:now+4200,reason:'explicit'});return}
+ if(xOnly){const prev=requestSignals.get(id)||{count:0,at:0};const count=now-prev.at<3500?prev.count+1:1;requestSignals.set(id,{count,at:now});if(count>=2)passRequests.set(id,{id,until:now+4200,reason:'x-spam'});}
+ for(const [pid,req] of passRequests)if(req.until<now)passRequests.delete(pid);
+}
 let neuralPolicy=null;
 let policyStatus='Modelo neuronal todavía no cargado.';
 async function loadNeuralPolicy(){
@@ -210,7 +220,7 @@ function think(r){
   const decision=window.ERVTactics.decide({
    team,selfId:r.currentPlayerId,mine,ball,ballVelocity:ballV,
    mineVelocity:velocities.get(r.currentPlayerId)||{x:0,y:0},
-   players:tacticalPlayers,goalX:420
+   players:tacticalPlayers,goalX:420,passRequests:[...passRequests.values()].filter(q=>q.until>Date.now())
   });
   role=decision.role;
   const move=direction(decision.target.x-mine.x,decision.target.y-mine.y);
@@ -275,13 +285,15 @@ const generated=await API.Utils.generateAuth();
 const authObj=generated[1];
 let detectedGeo={lat:40,lon:40};
 try{const geo=await API.Utils.getGeo();if(geo)detectedGeo=geo}catch(error){console.warn('ERV geo lookup:',error?.message||error)}
-const playerGeo={lat:Number.isFinite(Number(detectedGeo.lat))?Number(detectedGeo.lat):40,lon:Number.isFinite(Number(detectedGeo.lon))?Number(detectedGeo.lon):40,flag:String(countrySelect.value||'AR').toLowerCase()};
+const playerGeo={lat:Number.isFinite(Number(detectedGeo.lat))?Number(detectedGeo.lat):40,lon:Number.isFinite(Number(detectedGeo.lon))?Number(detectedGeo.lon):40,flag:String(countrySelect.value||'AR').toUpperCase()};
 pending=API.Room.join({id:roomId,password:$('password').value||undefined,authObj},{
 storage:{player_name:name,avatar,geo:playerGeo},
 onConnInfo:info=>{report({connection:typeof info==='string'?info:JSON.stringify(info)})},
 onOpen:r=>{
 joined=r;pending=null;active=true;joinBtn.disabled=false;
 say('Conectado. Elegí un modo en el Centro de entrenamiento.');
+r.onPlayerChat=(playerId,message)=>registerPassRequest(playerId,message);
+r.onPlayerLeave=(player)=>{passRequests.delete(player?.id);requestSignals.delete(player?.id)};
 r.onGameTick=()=>{try{think(r);report({status:'connected',roomConnected:true,roomConfigured:true,roomId,botName:name,avatar,ticks,role,error:null})}catch(err){console.error('ERV tick:',err)}};
 r.onGameStart=()=>{role='starting';r.setKeyState(0)};
 r.onGameStop=()=>{role='paused';r.setKeyState(0)};
