@@ -1,7 +1,9 @@
 const express = require("express");
 const { Pool } = require("pg");
+const path = require("path");
 const app = express();
 app.use(express.json({limit:"100kb"}));
+app.use(express.static(path.join(__dirname, "public")));
 const pool = process.env.DATABASE_URL ? new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: { rejectUnauthorized: false },
@@ -62,6 +64,25 @@ const $=id=>document.getElementById(id);
 const form=$('form'),statusBox=$('status'),joinBtn=$('join');
 let joined=null,pending=null,active=false,ticks=0,lastKick=0,lastReport=0,role='waiting',roomId=null;
 let mode='play',lastSample=0;
+let neuralPolicy=null;
+let policyStatus='Modelo neuronal todavía no cargado.';
+async function loadNeuralPolicy(){
+  try{
+    const response=await fetch('/erv-policy.json',{cache:'no-store'});
+    if(!response.ok)throw new Error('HTTP '+response.status);
+    const p=await response.json();
+    if(p.obs_dim!==16||!p.trunk0||!p.trunk2||!p.head_x||!p.head_y||!p.head_k)throw new Error('Formato de modelo incompatible');
+    neuralPolicy=p;
+    policyStatus='Modelo neuronal WazBot cargado ('+(p.name||'1v1')+').';
+    document.getElementById('analysis').textContent=policyStatus+' Se activa en partidas 1 contra 1.';
+  }catch(error){
+    neuralPolicy=null;
+    policyStatus='Modelo neuronal pendiente de exportación; se usa estrategia de respaldo.';
+    console.warn('ERV policy:',error.message);
+    document.getElementById('analysis').textContent=policyStatus;
+  }
+}
+loadNeuralPolicy();
 const learned={passes:0,completedPasses:0,dribbles:0,turnovers:0,observations:0};
 const previousPlayers=new Map();let previousBall=null,lastPossessor=null,lastDribbleAt=0,lastRemoteLoad=0;
 function updateLearningStats(){const rate=learned.passes?Math.round(learned.completedPasses/learned.passes*100):0;document.getElementById('samples').textContent=learned.observations+' observaciones · '+learned.passes+' pases ('+rate+'% completados) · '+learned.dribbles+' regates · '+learned.turnovers+' pérdidas · '+uploadedCount+' eventos en Neon'}
@@ -98,6 +119,34 @@ function point(d){if(!d)return null;for(const q of [d.ext,d]){const p=q?.pos||q;
 function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
 function direction(dx,dy){const l=Math.hypot(dx,dy);if(l<8)return{x:0,y:0};dx/=l;dy/=l;return{x:dx>.25?1:dx<-.25?-1:0,y:dy>.25?1:dy<-.25?-1:0}}
 function keys(x,y,k){return(x<0?4:0)|(x>0?8:0)|(y<0?1:0)|(y>0?2:0)|(k?16:0)}
+function vectorOf(value){
+ if(!value)return null;
+ const x=Array.isArray(value)?Number(value[0]):Number(value.x),y=Array.isArray(value)?Number(value[1]):Number(value.y);
+ return Number.isFinite(x)&&Number.isFinite(y)?{x,y}:null;
+}
+function speedOf(d,fallback){
+ for(const q of [d?.ext,d]){
+  const v=vectorOf(q?.speed||q?.vel);
+  if(v)return v;
+ }
+ return fallback?{x:fallback.x*0.18,y:fallback.y*0.18}:{x:0,y:0};
+}
+function linearLayer(input,layer){
+ const out=new Array(layer.b.length);
+ for(let i=0;i<out.length;i++){
+  let sum=layer.b[i],row=layer.w[i];
+  for(let j=0;j<input.length;j++)sum+=row[j]*input[j];
+  out[i]=sum;
+ }
+ return out;
+}
+function argmax(values){let best=0;for(let i=1;i<values.length;i++)if(values[i]>values[best])best=i;return best}
+function neuralAction(obs){
+ let h=linearLayer(obs,neuralPolicy.trunk0).map(Math.tanh);
+ h=linearLayer(h,neuralPolicy.trunk2).map(Math.tanh);
+ const kick=argmax(linearLayer(h,neuralPolicy.head_k));
+ return {dx:argmax(linearLayer(h,neuralPolicy.head_x))-1,dy:argmax(linearLayer(h,neuralPolicy.head_y))-1,kick:kick>=1};
+}
 function think(r){
  ticks++;
  const me=r.currentPlayer,team=teamId(me),ball=point(r.getBall?.(true)||r.getBall?.()),players=Array.isArray(r.state?.players)?r.state.players:[],now=Date.now();
@@ -107,7 +156,36 @@ function think(r){
  if(mode==='learn')observe(r,ball,players,velocities);
  if(!me||(team!==1&&team!==2)){role='spectator';r.setKeyState(0);return}
  const mine=point(r.getPlayerDisc?.(r.currentPlayerId,true)||r.getPlayerDisc?.(r.currentPlayerId)||me.disc);if(!mine){r.setKeyState(0);return}
- const attack=team===1?1:-1,opponentTeam=team===1?2:1,goal={x:attack*430,y:0},horizon=0.34;
+ const opponentTeam=team===1?2:1;
+ const liveMates=players.filter(p=>p&&p.id!==r.currentPlayerId&&teamId(p)===team&&point(p.disc));
+ const liveOpponents=players.filter(p=>p&&teamId(p)===opponentTeam&&point(p.disc));
+ if(neuralPolicy&&liveMates.length===0&&liveOpponents.length===1){
+  const ballDisc=r.getBall?.(true)||r.getBall?.();
+  const selfDisc=me.disc?.ext||me.disc;
+  const oppPlayer=liveOpponents[0],oppDisc=oppPlayer.disc?.ext||oppPlayer.disc;
+  const oppPos=point(oppDisc),selfSpeed=speedOf(selfDisc,velocities.get(r.currentPlayerId)),ballSpeed=speedOf(ballDisc,velocities.get('ball')),oppSpeed=speedOf(oppDisc,velocities.get(oppPlayer.id));
+  if(oppPos){
+   const sx=team===1?1:-1,fy=1,px=neuralPolicy.pos_coef?.[0]||1/420,py=neuralPolicy.pos_coef?.[1]||1/200,vs=1/10;
+   const goalX=Number(neuralPolicy.goal_x)||370,targetX=team===1?goalX:-goalX;
+   const obs=[
+    sx*mine.x*px,mine.y*fy*py,sx*selfSpeed.x*vs,selfSpeed.y*fy*vs,
+    sx*(ball.x-mine.x)*px,(ball.y-mine.y)*fy*py,sx*ballSpeed.x*vs,ballSpeed.y*fy*vs,
+    sx*(targetX-mine.x)*px,-mine.y*fy*py,
+    sx*(-targetX-mine.x)*px,-mine.y*fy*py,
+    sx*(oppPos.x-mine.x)*px,(oppPos.y-mine.y)*fy*py,
+    sx*oppSpeed.x*vs,oppSpeed.y*fy*vs
+   ];
+   const action=neuralAction(obs);
+   r.setKeyState(keys(sx*action.dx,action.dy,action.kick));
+   role=action.kick?'neural-kick':'neural-policy';
+   if(mode==='learn'&&ticks%120===0){
+    document.getElementById('analysis').textContent=policyStatus+' ERV decide con una red neuronal entrenada en autojuego 1v1. Última acción: '+role+'.';
+    updateLearningStats();
+   }
+   return;
+  }
+ }
+ const attack=team===1?1:-1,goal={x:attack*(Number(neuralPolicy?.goal_x)||430),y:0},horizon=0.34;
  const predict=(p,v,t=horizon)=>({x:p.x+v.x*t,y:p.y+v.y*t});
  const predictedBall=predict(ball,ballV),mates=[],opps=[];
  for(const p of players){if(!p?.disc||p.id===r.currentPlayerId)continue;const pos=point(p.disc);if(!pos)continue;const v=velocities.get(p.id)||{x:0,y:0},future=predict(pos,v);const item={id:p.id,pos,future,velocity:v,distBall:dist(future,predictedBall)};if(teamId(p)===team)mates.push(item);else if(teamId(p)===opponentTeam)opps.push(item)}
