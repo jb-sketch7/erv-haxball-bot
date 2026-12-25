@@ -93,13 +93,23 @@ let joined=null,pending=null,active=false,ticks=0,lastKick=0,lastReport=0,role='
 let mode='play',lastSample=0;
 const passRequests=new Map(), requestSignals=new Map();
 function registerPassRequest(id,message){
- const text=String(message||'').trim().toLowerCase();
+ const raw=String(message||'').trim().toLowerCase();
+ const text=raw.normalize('NFD').replace(/[\\u0300-\\u036f]/g,'');
+ const compact=text.replace(/[^a-z]/g,'');
  const now=Date.now();
- const explicit=/(pas(a|á)me|pas(a|á)la|d(a|á)me|pasa|pasá|pate(a|á)|para patear|shoot|I'm open|solo|ac[aá])/.test(text);
- const xOnly=/^x+$/.test(text);
- if(explicit){passRequests.set(id,{id,until:now+4200,reason:'explicit'});return}
- if(xOnly){const prev=requestSignals.get(id)||{count:0,at:0};const count=now-prev.at<3500?prev.count+1:1;requestSignals.set(id,{count,at:now});if(count>=2)passRequests.set(id,{id,until:now+4200,reason:'x-spam'});}
+ const explicit=/(pasame|pasala|pasa|dame|patea|parapatear|shoot|imopen|solo|aca|aca)/.test(compact);
+ const xCount=(compact.match(/x/g)||[]).length;
+ const xOnly=/^x{1,12}$/.test(compact);
+ if(explicit){
+  passRequests.set(id,{id,until:now+6500,reason:'explicit'});
+ }else if(xOnly){
+  const prev=requestSignals.get(id)||{count:0,at:0};
+  const count=now-prev.at<4200?prev.count+1:1;
+  requestSignals.set(id,{count,at:now});
+  if(xCount>=2||count>=2)passRequests.set(id,{id,until:now+6500,reason:'x-spam'});
+ }
  for(const [pid,req] of passRequests)if(req.until<now)passRequests.delete(pid);
+ for(const [pid,signal] of requestSignals)if(now-signal.at>12000)requestSignals.delete(pid);
 }
 let neuralPolicy=null;
 const learned={passes:0,completedPasses:0,dribbles:0,turnovers:0,observations:0};
