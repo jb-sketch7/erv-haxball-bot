@@ -483,7 +483,7 @@
       // Sample the full usable mouth, including narrow corners; the best target
       // is selected by predicted keeper coverage and opponent interception.
       const mouth = Math.max(18, activeBounds.goalHalf - 8);
-      const goalYs = [-0.92,-0.76,-0.58,-0.38,-0.18,0,0.18,0.38,0.58,0.76,0.92]
+      const goalYs = [-0.96,-0.88,-0.80,-0.70,-0.60,-0.48,-0.36,-0.22,-0.08,0.08,0.22,0.36,0.48,0.60,0.70,0.80,0.88,0.96]
         .map(k => k * mouth);
       for (const y of goalYs) {
         const point = { x: theirGoal.x, y };
@@ -664,7 +664,7 @@
       } else {
         const dribbleOptions = [];
         // Search a wider fan of carries/cuts, then choose the path with the safest exit.
-        for (const angle of [-1.28,-0.96,-0.68,-0.42,-0.2,0,0.2,0.42,0.68,0.96,1.28]) {
+        for (const angle of [-1.38,-1.18,-0.98,-0.80,-0.62,-0.46,-0.30,-0.15,0,0.15,0.30,0.46,0.62,0.80,0.98,1.18,1.38]) {
           const d = {x:attack*Math.cos(angle),y:Math.sin(angle)};
           const end = {
             x:boundX(ballSoon.x + d.x * 118,25),
@@ -740,7 +740,7 @@
         // In 1v1, release a controlled diagonal self-pass when the defender
         // steps into the forward lane instead of repeatedly touching into them.
         if (frontDefenderDistance < 105 && (own.length === 1 || pressure < 92)) {
-          for (const angle of [-0.92,-0.68,-0.42,-0.18,0,0.18,0.42,0.68,0.92]) {
+          for (const angle of [-1.05,-0.88,-0.70,-0.52,-0.35,-0.18,0,0.18,0.35,0.52,0.70,0.88,1.05]) {
             const direction = {x:attack*Math.cos(angle),y:Math.sin(angle)};
             for (const length of [72,98,128]) {
               const end = {
