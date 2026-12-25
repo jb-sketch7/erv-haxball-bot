@@ -259,7 +259,8 @@
     const threatLane = laneSafety(threatPos, ourGoal, threatFlight, own, ballAt);
     const openGoalLane = threatLane.minimum > 38;
     const opponentShotThreat = Boolean(
-      theyHaveBall && ownGoalDepth < 310 && openGoalLane && dist(threatPos, ourGoal) < 335
+      (theyHaveBall || opponentFirst) && ownGoalDepth < 310
+      && openGoalLane && dist(threatPos, ourGoal) < 335
     );
     // Check whether the simulated ball path crosses our goal mouth before it slows.
     const goalCheckTimes = [0.08,0.18,0.3,0.45,0.62,0.82,1.05,1.35,1.7,2.0];
