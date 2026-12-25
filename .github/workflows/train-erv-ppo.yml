@@ -1,0 +1,90 @@
+name: Train ERV with PPO self-play
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 */12 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: erv-ppo-training
+  cancel-in-progress: false
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout ERV
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Get HaxballGym and WazBot training engine
+        run: |
+          git clone --depth 1 https://github.com/HaxballGym/HaxballGym.git "$RUNNER_TEMP/haxballgym"
+          git clone --depth 1 https://github.com/HaxballGym/WazBot.git "$RUNNER_TEMP/wazbot"
+
+      - name: Install training dependencies
+        working-directory: ${{ runner.temp }}/wazbot
+        run: |
+          uv python install 3.12
+          uv sync
+          mkdir -p models/ckpts
+          cp models/model.pt models/ckpts/it0.pt
+
+      - name: Fine-tune the pretrained policy with PPO self-play
+        working-directory: ${{ runner.temp }}/wazbot
+        env:
+          ERV_INIT_MODEL: ${{ runner.temp }}/wazbot/models/ckpts/it0.pt
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p = Path("src/train.py")
+          s = p.read_text()
+          old = "    model = Policy(obs_dim, n_acts).to(dev)\n"
+          new = old + """    # Start from the shipped pretrained policy instead of random weights.
+              import os
+              init_path = Path(os.environ["ERV_INIT_MODEL"])
+              model.load_state_dict(torch.load(init_path, map_location=dev, weights_only=True))
+              print(f"Fine-tuning pretrained ERV policy: {init_path}")
+          """
+          if old not in s:
+              raise SystemExit("Could not locate model initialization in WazBot train.py")
+          p.write_text(s.replace(old, new, 1))
+          PY
+          uv run src/train.py --iters 1600 --envs 128 --red 1 --blue 1 --device cpu --save-every 200
+
+      - name: Select strongest checkpoint head-to-head
+        working-directory: ${{ runner.temp }}/wazbot
+        run: uv run src/select.py
+
+      - name: Export the selected neural policy for the live browser bot
+        working-directory: ${{ runner.temp }}/wazbot
+        run: |
+          uv run python "$RUNNER_TEMP/haxballgym/headless-bot/export_policy.py" "$RUNNER_TEMP/wazbot/models/model.pt"
+          cp "$RUNNER_TEMP/haxballgym/headless-bot/policy.json" "$GITHUB_WORKSPACE/public/erv-policy.json"
+          python - <<'PY'
+          import json
+          p = json.load(open("public/erv-policy.json"))
+          print("ERV model ready:", p.get("name"), "obs_dim:", p.get("obs_dim"), "stadium:", p.get("stadium_name"))
+          if p.get("obs_dim") != 16:
+              raise SystemExit("Exported policy is not compatible with the current 1v1 runtime")
+          PY
+
+      - name: Commit policy only when it changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/erv-policy.json
+          if git diff --cached --quiet; then
+            echo "Selected policy unchanged; no deploy needed."
+          else
+            git commit -m "Update ERV policy after PPO self-play training"
+            git push
+          fi
