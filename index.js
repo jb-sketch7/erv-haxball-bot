@@ -94,10 +94,10 @@ let mode='play',lastSample=0;
 const passRequests=new Map(), requestSignals=new Map();
 function registerPassRequest(id,message){
  const raw=String(message||'').trim().toLowerCase();
- const text=raw.normalize('NFD').replace(/[\\u0300-\\u036f]/g,'');
+ const text=raw.normalize('NFD').replace(/[\u0300-\u036f]/g,'');
  const compact=text.replace(/[^a-z]/g,'');
  const now=Date.now();
- const explicit=/(pasame|pasala|pasa|dame|patea|parapatear|shoot|imopen|solo|aca|aca)/.test(compact);
+ const explicit=/(pasame|pasala|pasa|dame|patea|shoot|imopen|solo|aca)/.test(compact);
  const xCount=(compact.match(/x/g)||[]).length;
  const xOnly=/^x{1,12}$/.test(compact);
  if(explicit){
