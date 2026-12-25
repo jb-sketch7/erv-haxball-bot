@@ -182,7 +182,8 @@
   }
 
   function decide(input) {
-    activeBounds = normalizeBounds(input.fieldBounds);\n    const team = input.team;
+    activeBounds = normalizeBounds(input.fieldBounds);
+    const team = input.team;
     const selfId = input.selfId;
     const mine = input.mine;
     const ball = input.ball;
