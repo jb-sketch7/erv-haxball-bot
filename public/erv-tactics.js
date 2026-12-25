@@ -285,8 +285,32 @@
       ownGoalHitPoint = ballSoon;
     }
     const ownGoalIncoming = Number.isFinite(ownGoalHitTime);
-    const selfCanSave = ownGoalIncoming && ownEta[0]?.player.id === selfId
-      && ownEta[0].eta + 0.04 < ownGoalHitTime;
+    let ownGoalSavePoint = null;
+    let ownGoalSaveTime = Infinity;
+    if (ownGoalIncoming && ownGoalHitTime > 0.04) {
+      // Find the first actual point on the incoming trajectory that this player
+      // can reach BEFORE the ball crosses the goal line.
+      const scanTimes = [0.04,0.06,0.08,0.10,0.13,0.16,0.20,0.24,0.29,0.34,0.40,0.48,0.58,0.70,0.85,1.0,1.2,1.5,1.8];
+      for (const time of scanTimes) {
+        if (time >= ownGoalHitTime) break;
+        const point = ballAt(time);
+        const eta = estimateArrival(own[0], point);
+        if (eta <= time + 0.025) {
+          ownGoalSavePoint = point;
+          ownGoalSaveTime = time;
+          break;
+        }
+      }
+    }
+    const ownGoalSaver = ownGoalIncoming && ownGoalSavePoint
+      ? own.slice().map(player => ({
+          player,
+          eta: estimateArrival(player, ownGoalSavePoint)
+        })).sort((a,b)=>a.eta-b.eta)[0]
+      : null;
+    const selfCanSave = Boolean(ownGoalSaver
+      && ownGoalSaver.player.id === selfId
+      && ownGoalSaver.eta <= ownGoalSaveTime + 0.025);
     const guardingNeeded = (dangerZone || ownGoalIncoming)
       && (theyHaveBall || opponentFirst || opponentShotThreat || ownGoalIncoming);
     const goalCoverDuty = guardingNeeded && isLastDefender;
@@ -441,7 +465,53 @@
       return options.sort((a, b) => b.score - a.score);
     }
 
-    if (selfHasBall || (!owner && dist(mine, ball) < 38)) {
+    if (ownGoalIncoming) {
+      if (selfCanSave && ownGoalSavePoint) {
+        target = ownGoalSavePoint;
+        role = "own-goal-save";
+        reason = "interceptar la trayectoria antes de que cruce nuestra línea de gol";
+        prediction.ownGoalSavePoint = ownGoalSavePoint;
+        prediction.ownGoalSaveTime = Number(ownGoalSaveTime.toFixed(2));
+        if (dist(mine,ball) < 39) {
+          const clear = safeClearanceCandidates(ball)[0];
+          const clearPoint = clear?.point || {
+            x:clamp(ball.x+attack*210,-395,395),
+            y:clamp(ball.y+(ball.y>=0?-140:140),-170,170)
+          };
+          aimPoint = clearPoint;
+          const aim = unit(clearPoint.x-ball.x,clearPoint.y-ball.y);
+          if (dot(unit(ball.x-mine.x),aim)>0.48) {
+            kick = true;
+            target = {x:ball.x+aim.x*75,y:ball.y+aim.y*75};
+            role = "own-goal-clear";
+            reason = "sacar la pelota hacia un espacio libre después de recuperarla";
+          } else {
+            target = {x:ball.x-aim.x*26,y:ball.y-aim.y*26};
+          }
+          prediction.clearanceTarget = clearPoint;
+        }
+      } else if (goalCoverDuty || isLastDefender) {
+        target = {
+          x:ourGoal.x + attack*32,
+          y:clamp((ownGoalHitPoint||ballSoon).y*0.82,-48,48)
+        };
+        role = "goal-cover";
+        reason = "cerrar el arco porque la trayectoria no da tiempo para disputar la pelota";
+        prediction.ownGoalUnsaveable = true;
+      } else if (ownGoalSaver && ownGoalSaver.player) {
+        target = {x:ballSoon.x+attack*65,y:clamp(ballSoon.y,-155,155)};
+        role = "supporting-save";
+        reason = "dejar libre la línea del defensor que llega a salvar y cubrir el pase de rebote";
+      } else {
+        target = {
+          x:ourGoal.x+attack*32,
+          y:clamp((ownGoalHitPoint||ballSoon).y*0.82,-48,48)
+        };
+        role = "goal-cover";
+        reason = "proteger la portería ante una trayectoria que no se alcanza a interceptar";
+      }
+      planCount = 8;
+    } else if (selfHasBall || (!owner && dist(mine, ball) < 38)) {
       const passes = passCandidates();
       const shots = shotCandidates();
       const bestPass = passes[0] || null;
@@ -671,6 +741,10 @@
     prediction.ownGoalIncoming = ownGoalIncoming;
     prediction.ownGoalHitTime = Number.isFinite(ownGoalHitTime)?Number(ownGoalHitTime.toFixed(2)):null;
     prediction.ownGoalHitPoint = ownGoalHitPoint;
+    prediction.ownGoalSavePoint = ownGoalSavePoint;
+    prediction.ownGoalSaveTime = Number.isFinite(ownGoalSaveTime)?Number(ownGoalSaveTime.toFixed(2)):null;
+    prediction.ownGoalSaverId = ownGoalSaver?.player?.id ?? null;
+    prediction.selfCanSave = selfCanSave;
     prediction.plannedAlternatives = planCount;
     prediction.pressure = Number.isFinite(pressure) ? Math.round(pressure) : null;
     prediction.bestOwnArrival = ownEta[0] ? Number(ownEta[0].eta.toFixed(2)) : null;
