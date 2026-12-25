@@ -167,6 +167,8 @@
     const theyHaveBall = Boolean(owner && owner.team !== team);
     const teammateHasBall = oursHaveBall && owner.id !== selfId;
     const selfHasBall = oursHaveBall && owner.id === selfId;
+    const opponentFirst = !owner && opponentEta.length > 0
+      && (!ownEta.length || opponentEta[0].eta + 0.035 < ownEta[0].eta);
     const rank = Math.max(0, ownEta.findIndex(x => x.player.id === selfId));
     const pressure = closestDistance(opponents, ballSoon, 0.16);
     const laneClear = (a, b, time) => laneSafety(a, b, time || dist(a, b) / 520, opponents, ballAt);
@@ -373,7 +375,7 @@
       role = "support-run";
       reason = "moverse a un espacio adelantado sin tapar al compañero con la pelota";
       planCount = 7;
-    } else if (theyHaveBall || (!owner && opponents.length)) {
+    } else if (theyHaveBall || opponentFirst) {
       if (rank === 0) {
         // First defender attacks the future ball lane, not the opponent's body.
         const interceptTimes = [0.08, 0.18, 0.3, 0.44, 0.6, 0.78];
