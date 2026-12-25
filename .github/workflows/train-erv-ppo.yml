@@ -2,6 +2,9 @@ name: Train ERV with PPO self-play
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/train-erv-ppo.yml"
   schedule:
     - cron: "0 */12 * * *"
 
