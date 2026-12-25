@@ -787,26 +787,37 @@
             ? Math.round(bestClear.room) : null;
         }
       } else {
+        // After losing possession, recover goal-side first. Only step out when
+        // the carrier is close enough or the passing lane can be intercepted.
         const threats = opponents.map(opponent => {
-          const future = predictPlayer(opponent, 0.4);
-          const goalThreat = 1 / (45 + dist(future, ourGoal));
+          const future = predictPlayer(opponent, 0.38);
+          const goalThreat = 1 / (42 + dist(future, ourGoal));
           const progress = (future.x - ourGoal.x) * attack;
           const unmarked = closestDistance(own.filter(p => p.id !== selfId), future, 0.25);
-          return { opponent, future, score: goalThreat * 2500 + progress * 0.28 - unmarked * 0.08 };
+          const carrierBonus = owner && owner.id === opponent.id ? 38 : 0;
+          return { opponent, future, score: goalThreat * 2700 + progress * 0.32 - unmarked * 0.10 + carrierBonus };
         }).sort((a, b) => b.score - a.score);
-        const mark = threats[Math.min(rank - 1, threats.length - 1)];
-        if (mark) {
-          const lanePoint = lerp(mark.future, ourGoal, 0.34);
-          target = {
-            x: clamp(lanePoint.x, -390, 390),
-            y: clamp(lanePoint.y, -168, 168)
+        const mark = threats[Math.min(Math.max(0,rank-1), threats.length-1)];
+        const carrier = owner && owner.team !== team ? owner : (mark && mark.opponent);
+        const carrierFuture = carrier ? predictPlayer(carrier,0.24) : ballSoon;
+        const carrierDistance = dist(mine,carrierFuture);
+        const goalSidePoint = carrier
+          ? lerp(carrierFuture,ourGoal,0.30)
+          : {x:ballSoon.x-attack*95,y:ballSoon.y*0.55};
+        const laneThreat = carrier ? laneSafety(carrierFuture,ourGoal,0.35,[],ballAt) : {minimum:0};
+        const canPressSafely = carrier && carrierDistance < 118
+          && (!isLastDefender || carrierDistance < 62 || laneThreat.minimum < 28);
+        if(canPressSafely){
+          target={x:carrierFuture.x-attack*24,y:clamp(carrierFuture.y,-155,155)};
+          role="pressing";
+          reason="presionar al poseedor cuando la distancia permite recuperar sin regalar el arco";
+        }else{
+          target={
+            x:clamp(goalSidePoint.x,-385,385),
+            y:clamp(goalSidePoint.y,-155,155)
           };
-          role = "covering-lane";
-          reason = "cerrar el pase y proteger el camino al arco, sin cuerpear";
-        } else {
-          target = { x: ballSoon.x - attack * 90, y: clamp(ballSoon.y * 0.65, -150, 150) };
-          role = "covering";
-          reason = "mantener cobertura defensiva";
+          role="covering-lane";
+          reason="perdió la pelota: recuperar posición entre el rival y el arco y cerrar su avance";
         }
       }
       planCount = 6;
