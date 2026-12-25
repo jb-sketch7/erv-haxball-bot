@@ -26,30 +26,55 @@
     };
   }
 
-  function makeBallPredictor(ball, velocity) {
+  function makeBallPredictor(ball, velocity, exactSamples) {
     const initial = safeVelocity(velocity);
+    const samples = (Array.isArray(exactSamples) ? exactSamples : [])
+      .filter(s => s && Number.isFinite(s.t) && s.t > 0 && s.pos
+        && Number.isFinite(s.pos.x) && Number.isFinite(s.pos.y))
+      .sort((a, b) => a.t - b.t);
     const cache = new Map([[0, { x: ball.x, y: ball.y }]]);
-    function at(seconds) {
-      const key = Math.round(clamp(seconds, 0, 2) * 100);
-      if (cache.has(key)) return cache.get(key);
-      const total = key / 100;
+
+    function fallback(seconds) {
       let p = { x: ball.x, y: ball.y };
       let v = { x: initial.x, y: initial.y };
-      const steps = Math.max(1, Math.ceil(total / 0.025));
-      const dt = total / steps;
+      const steps = Math.max(1, Math.ceil(seconds / 0.025));
+      const dt = seconds / steps;
       for (let i = 0; i < steps; i++) {
-        p.x += v.x * dt;
-        p.y += v.y * dt;
-        v.x *= Math.exp(-0.62 * dt);
-        v.y *= Math.exp(-0.62 * dt);
+        p.x += v.x * dt; p.y += v.y * dt;
+        v.x *= Math.exp(-0.62 * dt); v.y *= Math.exp(-0.62 * dt);
         if (p.y > 187) { p.y = 187 - (p.y - 187); v.y = -Math.abs(v.y) * 0.78; }
         if (p.y < -187) { p.y = -187 + (-187 - p.y); v.y = Math.abs(v.y) * 0.78; }
         if (p.x > 418 && Math.abs(p.y) > 43) { p.x = 418 - (p.x - 418); v.x = -Math.abs(v.x) * 0.78; }
         if (p.x < -418 && Math.abs(p.y) > 43) { p.x = -418 + (-418 - p.x); v.x = Math.abs(v.x) * 0.78; }
-        p.x = clamp(p.x, -420, 420);
-        p.y = clamp(p.y, -190, 190);
+        p.x = clamp(p.x, -420, 420); p.y = clamp(p.y, -190, 190);
       }
-      const result = { x: p.x, y: p.y };
+      return p;
+    }
+
+    function exactAt(seconds) {
+      if (seconds <= samples[0].t) {
+        return lerp(ball, samples[0].pos, clamp(seconds / samples[0].t, 0, 1));
+      }
+      for (let i = 1; i < samples.length; i++) {
+        const before = samples[i - 1], after = samples[i];
+        if (seconds <= after.t) {
+          return lerp(before.pos, after.pos, clamp((seconds - before.t) / (after.t - before.t), 0, 1));
+        }
+      }
+      const last = samples[samples.length - 1];
+      const prev = samples.length > 1 ? samples[samples.length - 2] : {t:0,pos:ball};
+      const dt = Math.max(0.001, last.t - prev.t);
+      const vx = clamp((last.pos.x - prev.pos.x) / dt, -650, 650);
+      const vy = clamp((last.pos.y - prev.pos.y) / dt, -650, 650);
+      const extra = Math.min(0.2, seconds - last.t);
+      return {x:last.pos.x + vx * extra, y:last.pos.y + vy * extra};
+    }
+
+    function at(seconds) {
+      const key = Math.round(clamp(seconds, 0, 2) * 100);
+      if (cache.has(key)) return cache.get(key);
+      const total = key / 100;
+      const result = samples.length >= 2 ? exactAt(total) : fallback(total);
       cache.set(key, result);
       return result;
     }
@@ -118,7 +143,8 @@
     const field = { x: 418, y: 187 };
     const ourGoal = { x: -attack * 420, y: 0 };
     const theirGoal = { x: attack * 420, y: 0 };
-    const ballAt = makeBallPredictor(ball, ballVelocity);
+    const ballSamples = Array.isArray(input.ballPredictions) ? input.ballPredictions : [];
+    const ballAt = makeBallPredictor(ball, ballVelocity, ballSamples);
     const ballNow = ballAt(0.08);
     const ballSoon = ballAt(0.24);
     const ballLater = ballAt(0.55);
@@ -169,6 +195,15 @@
     const selfHasBall = oursHaveBall && owner.id === selfId;
     const opponentFirst = !owner && opponentEta.length > 0
       && (!ownEta.length || opponentEta[0].eta + 0.035 < ownEta[0].eta);
+    const ownGoalDepth = (ballSoon.x - ourGoal.x) * attack;
+    const lastDefender = own.slice().sort((a, b) =>
+      dist(a.future || a.pos, ourGoal) - dist(b.future || b.pos, ourGoal)
+    )[0];
+    const isLastDefender = Boolean(lastDefender && lastDefender.id === selfId);
+    const goalCoverDuty = isLastDefender
+      && ownGoalDepth < (own.length > 1 ? 315 : 225)
+      && ownGoalDepth > -40
+      && (theyHaveBall || opponentFirst);
     const rank = Math.max(0, ownEta.findIndex(x => x.player.id === selfId));
     const pressure = closestDistance(opponents, ballSoon, 0.16);
     const laneClear = (a, b, time) => laneSafety(a, b, time || dist(a, b) / 520, opponents, ballAt);
@@ -325,18 +360,26 @@
         reason = "conservar la posesión con una línea de pase útil";
       } else {
         const dribbleOptions = [];
-        for (const v of [
-          { x: attack, y: 0 }, { x: attack, y: -0.38 }, { x: attack, y: 0.38 },
-          { x: attack * 0.74, y: -0.68 }, { x: attack * 0.74, y: 0.68 },
-          { x: attack * 0.35, y: -1 }, { x: attack * 0.35, y: 1 }
-        ]) {
-          const d = unit(v.x, v.y);
-          const end = { x: clamp(ballSoon.x + d.x * 115, -395, 395), y: clamp(ballSoon.y + d.y * 115, -170, 170) };
+        // Search a wider fan of carries/cuts, then choose the path with the safest exit.
+        for (const angle of [-1.28,-0.96,-0.68,-0.42,-0.2,0,0.2,0.42,0.68,0.96,1.28]) {
+          const d = {x:attack*Math.cos(angle),y:Math.sin(angle)};
+          const end = {
+            x: clamp(ballSoon.x + d.x * 118, -395, 395),
+            y: clamp(ballSoon.y + d.y * 118, -170, 170)
+          };
           const lane = laneSafety(ballSoon, end, 0.34, opponents, ballAt);
-          const space = closestDistance(opponents, end, 0.38);
+          const space = closestDistance(opponents, end, 0.42);
+          const nextSpace = closestDistance(opponents, {
+            x:clamp(end.x+d.x*52,-400,400),y:clamp(end.y+d.y*52,-175,175)
+          },0.58);
           const forward = (end.x - ballSoon.x) * attack;
-          const score = forward * 0.62 + Math.min(lane.minimum, 110) * 0.8
-            + Math.min(space, 130) * 0.68 - (lane.blocked ? 65 : 0);
+          const cutAway = opponents.reduce((best,o)=>{
+            const rel={x:ballSoon.x-o.pos.x,y:ballSoon.y-o.pos.y};
+            return Math.max(best,dot(d,unit(rel.x,rel.y)));
+          },-1);
+          const score = forward * 0.54 + Math.min(lane.minimum, 125) * 0.88
+            + Math.min(space, 145) * 0.7 + Math.min(nextSpace,150) * 0.24
+            + cutAway * 18 - (lane.blocked ? 78 : 0);
           dribbleOptions.push({ end, score, lane: lane.minimum });
         }
         dribbleOptions.sort((a, b) => b.score - a.score);
@@ -376,20 +419,29 @@
       reason = "moverse a un espacio adelantado sin tapar al compañero con la pelota";
       planCount = 7;
     } else if (theyHaveBall || opponentFirst) {
-      if (rank === 0) {
-        // First defender attacks the future ball lane, not the opponent's body.
-        const interceptTimes = [0.08, 0.18, 0.3, 0.44, 0.6, 0.78];
+      if (goalCoverDuty && dist(mine, ball) > 58) {
+        // Keep one player on the goal line/central lane. Only the other defender
+        // is free to press, so the room is not left open behind the ball.
+        target = {
+          x: ourGoal.x + attack * (ownGoalDepth < 150 ? 38 : 78),
+          y: clamp(ballSoon.y * 0.48, -44, 44)
+        };
+        role = "goal-cover";
+        reason = "guardar el arco y cerrar el ángulo; el otro defensor puede presionar";
+      } else if (rank === 0) {
+        // First available defender attacks the future ball lane, never the opponent's body.
+        const interceptTimes = [0.08, 0.16, 0.24, 0.34, 0.46, 0.6, 0.76];
         let bestIntercept = null;
         for (const t of interceptTimes) {
           const point = ballAt(t);
           const arrival = estimateArrival(own[0], point);
           const margin = t - arrival;
-          const score = margin * 190 - dist(predictPlayer(own[0], t), point) * 0.28;
+          const score = margin * 210 - dist(predictPlayer(own[0], t), point) * 0.31;
           if (!bestIntercept || score > bestIntercept.score) bestIntercept = { point, score, t };
         }
         target = bestIntercept ? bestIntercept.point : ballSoon;
         role = "pressing";
-        reason = "presionar la trayectoria futura para llegar primero a la pelota";
+        reason = "interceptar el punto futuro, no correr detrás de la posición actual";
         if (dist(mine, ball) < 36) {
           const clearTarget = {
             x: ball.x + attack * 185,
@@ -401,7 +453,7 @@
           if (dot(playerToBall, aim) > 0.63) kick = true;
           target = { x: ball.x - aim.x * 25, y: ball.y - aim.y * 25 };
           role = "defensive-clearance";
-          reason = "recuperar y despejar hacia delante o a banda, nunca hacia el propio arco";
+          reason = "despejar hacia delante o a banda, sin cuerpear";
         }
       } else {
         const threats = opponents.map(opponent => {
@@ -445,6 +497,11 @@
       y: clamp(target.y, -180, 180)
     };
 
+    const lookTime = clamp(ownEta[0] ? ownEta[0].eta : 0.24, 0.08, 0.6);
+    prediction.lookPoint = ballAt(lookTime);
+    prediction.lookTime = Number(lookTime.toFixed(2));
+    prediction.ballTrail = [{t:0,pos:ball}, ...ballSamples.map(s=>({t:s.t,pos:s.pos}))];
+    prediction.exactPhysics = ballSamples.length >= 3;
     prediction.plannedAlternatives = planCount;
     prediction.pressure = Number.isFinite(pressure) ? Math.round(pressure) : null;
     prediction.bestOwnArrival = ownEta[0] ? Number(ownEta[0].eta.toFixed(2)) : null;
