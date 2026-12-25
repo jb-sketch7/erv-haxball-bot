@@ -339,7 +339,7 @@ app.post("/api/training/batch",async(req,res)=>{
       const payload=JSON.stringify(event);
       params.push(sessionId,type,payload);
       const n=params.length;
-      values.push(`(${n-2},${n-1},${n}::jsonb)`);
+      values.push(`($${n-2},$${n-1},$${n}::jsonb)`);
     }
     await pool.query("INSERT INTO public.erv_training_events (session_id,event_type,payload) VALUES "+values.join(","),params);
     res.json({ok:true,saved:events.length});
