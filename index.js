@@ -85,24 +85,7 @@ function registerPassRequest(id,message){
  for(const [pid,req] of passRequests)if(req.until<now)passRequests.delete(pid);
 }
 let neuralPolicy=null;
-let policyStatus='Modelo neuronal todavía no cargado.';
-async function loadNeuralPolicy(){
-  try{
-    const response=await fetch('/erv-policy.json',{cache:'no-store'});
-    if(!response.ok)throw new Error('HTTP '+response.status);
-    const p=await response.json();
-    if(p.obs_dim!==16||!p.trunk0||!p.trunk2||!p.head_x||!p.head_y||!p.head_k)throw new Error('Formato de modelo incompatible');
-    neuralPolicy=p;
-    policyStatus='Modelo neuronal WazBot cargado ('+(p.name||'1v1')+').';
-    document.getElementById('analysis').textContent=policyStatus+' Se activa en partidas 1 contra 1.';
-  }catch(error){
-    neuralPolicy=null;
-    policyStatus='Modelo neuronal pendiente de exportación; se usa estrategia de respaldo.';
-    console.warn('ERV policy:',error.message);
-    document.getElementById('analysis').textContent=policyStatus;
-  }
-}
-loadNeuralPolicy();
+let neuralPolicy=null;
 const learned={passes:0,completedPasses:0,dribbles:0,turnovers:0,observations:0};
 const previousPlayers=new Map();let previousBall=null,lastPossessor=null,lastDribbleAt=0,lastRemoteLoad=0;
 function updateLearningStats(){const rate=learned.passes?Math.round(learned.completedPasses/learned.passes*100):0;document.getElementById('samples').textContent=learned.observations+' observaciones · '+learned.passes+' pases ('+rate+'% completados) · '+learned.dribbles+' regates · '+learned.turnovers+' pérdidas · '+uploadedCount+' eventos en Neon'}
@@ -187,32 +170,6 @@ function think(r){
  const opponentTeam=team===1?2:1;
  const liveMates=players.filter(p=>p&&p.id!==r.currentPlayerId&&teamId(p)===team&&point(p.disc));
  const liveOpponents=players.filter(p=>p&&teamId(p)===opponentTeam&&point(p.disc));
- if(false && neuralPolicy&&liveMates.length===0&&liveOpponents.length===1){
-  const ballDisc=r.getBall?.(true)||r.getBall?.();
-  const selfDisc=me.disc?.ext||me.disc;
-  const oppPlayer=liveOpponents[0],oppDisc=oppPlayer.disc?.ext||oppPlayer.disc;
-  const oppPos=point(oppDisc),selfSpeed=speedOf(selfDisc,velocities.get(r.currentPlayerId)),ballSpeed=speedOf(ballDisc,velocities.get('ball')),oppSpeed=speedOf(oppDisc,velocities.get(oppPlayer.id));
-  if(oppPos){
-   const sx=team===1?1:-1,fy=1,px=neuralPolicy.pos_coef?.[0]||1/420,py=neuralPolicy.pos_coef?.[1]||1/200,vs=1/10;
-   const goalX=Number(neuralPolicy.goal_x)||370,targetX=team===1?goalX:-goalX;
-   const obs=[
-    sx*mine.x*px,mine.y*fy*py,sx*selfSpeed.x*vs,selfSpeed.y*fy*vs,
-    sx*(ball.x-mine.x)*px,(ball.y-mine.y)*fy*py,sx*ballSpeed.x*vs,ballSpeed.y*fy*vs,
-    sx*(targetX-mine.x)*px,-mine.y*fy*py,
-    sx*(-targetX-mine.x)*px,-mine.y*fy*py,
-    sx*(oppPos.x-mine.x)*px,(oppPos.y-mine.y)*fy*py,
-    sx*oppSpeed.x*vs,oppSpeed.y*fy*vs
-   ];
-   const action=neuralAction(obs);
-   r.setKeyState(keys(sx*action.dx,action.dy,action.kick));
-   role=action.kick?'neural-kick':'neural-policy';
-   if(mode==='learn'&&ticks%120===0){
-    document.getElementById('analysis').textContent=policyStatus+' ERV decide con una red neuronal entrenada en autojuego 1v1. Última acción: '+role+'.';
-    updateLearningStats();
-   }
-   return;
-  }
- }
  if(window.ERVTactics){
   const tacticalPlayers=players.filter(p=>p&&p.disc).map(p=>({
    id:p.id,team:teamId(p),pos:point(p.disc),velocity:velocities.get(p.id)||{x:0,y:0}
