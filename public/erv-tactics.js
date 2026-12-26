@@ -1092,38 +1092,62 @@
           ? "bloquear el ángulo directo al arco sin abandonar la portería"
           : "guardar el arco; el defensor asignado sale a presionar";
       } else if (shouldPress) {
-        // One designated non-keeper attacks the future ball lane; remaining players protect space.
-        const bestIntercept = chooseInterceptPoint(own[0],
-          [0.04,0.08,0.12,0.18,0.24,0.32,0.42,0.55,0.70,0.84,1.05,1.25,1.5,1.8]);
-        target = bestIntercept ? bestIntercept.point : ballNow;
-        role = "pressing";
-        reason = "interceptar el mejor punto alcanzable de varias trayectorias y recalcularlo en cada tick";
-        if (bestIntercept) {
-          prediction.interceptTime = Number(bestIntercept.time.toFixed(2));
-          prediction.interceptMargin = Number(bestIntercept.margin.toFixed(2));
-          prediction.interceptRivalArrival = Number(bestIntercept.rivalArrival.toFixed(2));
-        }
-        if (dist(mine, ball) < 40) {
-          const bestClear = safeClearanceCandidates(ball)[0];
-          const clearTarget = bestClear?.point || {
-            x:boundX(ball.x+attack*205,25),
-            y:boundY(ball.y+(ball.y>=0?-135:135),17)
+        // Stable defender: track both the carrier's body and the ball instead
+        // of repeatedly switching between distant interception forecasts.
+        const carrier = owner && owner.team !== team ? owner : threatPlayer;
+        const body = carrier ? predictPlayer(carrier, 0.12) : threatPos;
+        const bodyVelocity = carrier ? safeVelocity(carrier.velocity) : {x:0,y:0};
+        const gap = dist(body, ballSoon);
+        const ballToBody = unit(body.x - ballSoon.x, body.y - ballSoon.y);
+        const myDistanceToBall = dist(mine, ballSoon);
+        const myDistanceToBody = dist(mine, body);
+        const rivalBallSpeed = Math.hypot(safeVelocity(ballVelocity).x, safeVelocity(ballVelocity).y);
+        const carrierMoving = Math.hypot(bodyVelocity.x, bodyVelocity.y) > 18;
+        const looseBall = gap > 43 || (gap > 31 && rivalBallSpeed > 95);
+        const stealReachable = myDistanceToBall < 92
+          && (looseBall || (gap > 34 && myDistanceToBall + 12 < closestDistance(opponents.filter(p => !carrier || p.id !== carrier.id), ballSoon, 0.08) + 30));
+        const goalSide = {
+          x: body.x - attack * clamp(dist(body, ourGoal) * 0.20, 28, 72),
+          y: body.y * 0.72 + (ballSoon.y - body.y) * 0.18
+        };
+        const ballSide = {
+          x: ballSoon.x - attack * 20,
+          y: ballSoon.y * 0.78 + body.y * 0.22
+        };
+        // Stay goal-side and keep the carrier in front. Only attack the ball
+        // decisively when it is separated and our arrival window is favourable.
+        target = stealReachable
+          ? {x: ballSoon.x - attack * 18, y: ballSoon.y * 0.86 + body.y * 0.14}
+          : {x: goalSide.x * 0.72 + ballSide.x * 0.28,
+             y: goalSide.y * 0.72 + ballSide.y * 0.28};
+        target.x = boundX(target.x, 24);
+        target.y = boundY(target.y, 18);
+        role = stealReachable ? "ball-winning-press" : "carrier-shadow";
+        reason = stealReachable
+          ? "robar: pelota separada y llegada favorable; atacar el balón sin perder de vista al rival"
+          : "marcar al poseedor desde el lado del arco, siguiendo cuerpo y pelota sin entrar en un vaivén";
+        prediction.carrierId = carrier?.id ?? null;
+        prediction.carrierBody = body;
+        prediction.carrierBallGap = Math.round(gap);
+        prediction.ballLoose = looseBall;
+        prediction.stealReachable = stealReachable;
+        prediction.carrierMoving = carrierMoving;
+        prediction.pressTarget = target;
+        if (stealReachable && myDistanceToBall < 40) {
+          const clear = safeClearanceCandidates(ball)[0];
+          const clearTarget = clear?.point || {
+            x:boundX(ball.x + attack * 205,25),
+            y:boundY(ball.y + (ball.y >= 0 ? -135 : 135),17)
           };
           aimPoint = clearTarget;
-          const aim = unit(clearTarget.x-ball.x,clearTarget.y-ball.y);
-          const playerToBall = unit(ball.x-mine.x,ball.y-mine.y);
-          const distanceToBall = dist(mine,ball);
-          if (distanceToBall <= 38 && dot(playerToBall,aim) > 0.52) {
+          const aim = unit(clearTarget.x-ball.x, clearTarget.y-ball.y);
+          if (dot(unit(ball.x-mine.x), aim) > 0.52) {
             kick = true;
             target = {x:ball.x+aim.x*78,y:ball.y+aim.y*78};
-          } else {
-            target = {x:ball.x-aim.x*27,y:ball.y-aim.y*27};
+            role = "defensive-clearance";
+            reason = "recuperación conseguida: despejar a espacio libre";
           }
-          role = "defensive-clearance";
-          reason = "ganar la posición y despejar hacia el espacio libre, lejos del arco propio";
           prediction.clearanceTarget = clearTarget;
-          prediction.clearanceSpace = bestClear && Number.isFinite(bestClear.room)
-            ? Math.round(bestClear.room) : null;
         }
       } else {
         // After losing possession, recover goal-side first. Only step out when
