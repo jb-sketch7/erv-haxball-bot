@@ -212,8 +212,8 @@ function direction(dx,dy){const l=Math.hypot(dx,dy);if(l<8)return{x:0,y:0};dx/=l
 function steerDirection(target,mine,velocity){
  const dx=target.x-mine.x,dy=target.y-mine.y,vx=velocity?.x||0,vy=velocity?.y||0;
  const axis=(delta,speed)=>{
-  if(Math.abs(delta)<9)return 0;
-  const stopping=Math.abs(speed)/4.8+9;
+  if(Math.abs(delta)<4)return 0;
+  const stopping=Math.abs(speed)/4.8+4;
   if(delta*speed>0&&Math.abs(delta)<stopping)return speed>0?-1:1;
   return delta>0?1:-1;
  };
