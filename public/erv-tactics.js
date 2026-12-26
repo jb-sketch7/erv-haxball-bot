@@ -645,7 +645,7 @@
           }
           prediction.clearanceTarget = clearPoint;
         }
-      } else if (goalCoverDuty || isLastDefender) {
+      } else if ((goalCoverDuty || isLastDefender) && !oursHaveBall && (theyHaveBall || opponentFirst || opponentShotThreat)) {
         target = {
           x:ourGoal.x + attack*32,
           y:clamp((ownGoalHitPoint||ballSoon).y*0.82,-activeBounds.goalHalf+5,activeBounds.goalHalf-5)
