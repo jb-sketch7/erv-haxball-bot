@@ -338,7 +338,7 @@ function think(r){
     &&dist(mine,ball)<52&&window.ERVVitorPlanner;
   if(plannerEligible){
    try{
-    if(!window.__ervVitorCachedAt||now-window.__ervVitorCachedAt>=100){
+    if(!window.__ervVitorCachedAt||now-window.__ervVitorCachedAt>=70){
      window.__ervVitorCachedAction=window.ERVVitorPlanner.decide({
       team,selfId:r.currentPlayerId,mine,ball,
       mineVelocity:velocities.get(r.currentPlayerId)||{x:0,y:0},
@@ -362,7 +362,7 @@ function think(r){
     ?{x:directAction.dirX,y:directAction.dirY}
     :direction(decision.target.x-mine.x,decision.target.y-mine.y);
   const kickIntent=directAction?directAction.kick:decision.kick;
-  const doKick=Boolean(kickIntent&&now-lastKick>300);
+  const doKick=Boolean(kickIntent&&now-lastKick>120);
   if(doKick)lastKick=now;
   r.setKeyState(keys(move.x,move.y,doKick));
   if(mode==='learn'&&decision.owner){
