@@ -104,19 +104,19 @@ jobs:
           # arguments after --iters, so never depend on an exact adjacent block.
           if 'ap.add_argument("--init"' not in s:
               s, count = re.subn(
-                  r'(?m)^(\\s*)ap\\.add_argument\\("--iters"[^\\n]*\\n',
-                  r'\\1ap.add_argument("--init", default=None, help="initial policy weights for curriculum transfer")\\n',
+                  r'(?m)^(\s*)ap\.add_argument\("--iters"[^\n]*\n',
+                  r'\1ap.add_argument("--init", default=None, help="initial policy weights for curriculum transfer")\n',
                   s, count=1,
               )
               if count != 1:
                   raise SystemExit("Could not locate --iters parser argument")
-          load_marker = "    model = Policy(obs_dim, n_acts).to(dev)\\n"
+          load_marker = "    model = Policy(obs_dim, n_acts).to(dev)\n"
           if "if args.init:" not in s:
               if load_marker not in s:
                   raise SystemExit("Could not find policy init for curriculum transfer")
               s = s.replace(
                   load_marker,
-                  load_marker + "    if args.init:\\n        model.load_state_dict(torch.load(args.init, map_location=dev, weights_only=True))\\n",
+                  load_marker + "    if args.init:\n        model.load_state_dict(torch.load(args.init, map_location=dev, weights_only=True))\n",
                   1,
               )
           p.write_text(s)
