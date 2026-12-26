@@ -1232,16 +1232,24 @@
       planCount = 6;
     } else {
       if (rank === 0) {
+        // The first defender must engage the live ball, not chase a distant
+        // long-horizon forecast that may be invalidated by the next touch.
         const bestIntercept = chooseInterceptPoint(own[0],
-          [0.03,0.06,0.10,0.14,0.18,0.24,0.32,0.42,0.55,0.70,0.84,1.05,1.25,1.5,1.8]);
-        target = bestIntercept ? bestIntercept.point : ballNow;
-        role = "intercepting";
-        reason = "leer varios puntos de llegada y corregir la intercepción según la trayectoria real";
+          [0.03,0.06,0.10,0.14,0.18,0.24,0.32,0.42,0.55]);
+        const chosenPoint = bestIntercept ? bestIntercept.point : ballNow;
+        const chosenTime = bestIntercept ? bestIntercept.time : 0;
+        const forecastDrift = dist(chosenPoint, ballNow);
+        const ballSpeed = Math.hypot(ballVelocity.x, ballVelocity.y);
+        target = (forecastDrift > 105 || (ballSpeed < 95 && chosenTime > 0.24))
+          ? ballNow : chosenPoint;
+        role = "direct-ball-press";
+        reason = "jugador más cercano: atacar la pelota actual o una intercepción cercana; no perseguir pronósticos lejanos";
         if (bestIntercept) {
-          prediction.interceptTime = Number(bestIntercept.time.toFixed(2));
+          prediction.interceptTime = Number(chosenTime.toFixed(2));
           prediction.interceptMargin = Number(bestIntercept.margin.toFixed(2));
           prediction.interceptRivalArrival = Number(bestIntercept.rivalArrival.toFixed(2));
         }
+        prediction.forecastDrift = Math.round(forecastDrift);
       } else {
         target = chooseSupportSpot(rank);
         role = "supporting";
