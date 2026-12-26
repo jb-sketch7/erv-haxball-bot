@@ -38,14 +38,37 @@ const panel = `<!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ERV Bot · Panel</title>
 <style>
-*{box-sizing:border-box}body{margin:0;min-height:100vh;background:#0b1020;color:#edf2ff;font-family:Inter,system-ui,Arial;display:grid;place-items:center;padding:22px}
-main{width:min(100%,560px);background:#131b30;border:1px solid #293653;border-radius:18px;padding:26px;box-shadow:0 24px 70px #0006}
-.brand{display:flex;align-items:center;gap:12px;margin-bottom:24px}.logo{width:44px;height:44px;border-radius:12px;background:#eef2ff;color:#111827;display:grid;place-items:center;font-weight:900;font-size:22px}
-h1{font-size:23px;margin:0}.sub,.hint{color:#9eacc9;font-size:13px;margin-top:5px;line-height:1.5}
-label{display:block;font-size:13px;color:#c6d2eb;margin:17px 0 7px}input{width:100%;border:1px solid #354565;background:#0c1428;color:#fff;border-radius:10px;padding:13px 14px;font-size:15px;outline:none}
-.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}button{margin-top:22px;width:100%;border:0;border-radius:10px;padding:14px;background:#dce6ff;color:#111827;font-weight:800;font-size:15px;cursor:pointer}button:disabled{opacity:.55}
-#stop{background:#354565;color:white;margin-top:10px}.status{margin-top:18px;padding:13px;border:1px solid #354565;background:#0c1428;border-radius:10px;color:#c6d2eb;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
-.training{margin-top:18px;padding:14px;border:1px solid #354565;background:#0c1428;border-radius:12px}.training h2{font-size:15px;margin:0 0 10px}.training select{width:100%;border:1px solid #354565;background:#131b30;color:#fff;border-radius:9px;padding:11px}.training button{margin-top:10px;padding:10px;font-size:13px}.metrics{font-size:12px;color:#aebcda;line-height:1.7;margin-top:10px;white-space:pre-line}.country-note{font-size:12px;color:#9eacc9;line-height:1.5;margin-top:9px}.country-current{font-size:13px;color:#c6d2eb;margin-top:9px}#trainingCenter{display:none!important}</style></head><body><main>
+:root{color-scheme:light;--ink:#18221d;--muted:#68736c;--line:#d9dfd9;--paper:#f1f3ef;--surface:#fff;--green:#245c3b;--green-soft:#e9f0e9;--danger:#8d3b32}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:var(--paper);color:var(--ink);font-family:Arial,Helvetica,sans-serif;display:flex;justify-content:center;align-items:flex-start;padding:48px 20px}
+main{width:min(100%,760px);background:var(--surface);border:1px solid var(--line);border-top:4px solid var(--green);padding:30px 34px 28px}
+.brand{display:flex;align-items:center;gap:14px;margin-bottom:28px;padding-bottom:22px;border-bottom:1px solid var(--line)}
+.logo{width:46px;height:46px;border-radius:3px;background:var(--ink);color:#fff;display:grid;place-items:center;font-weight:800;font-size:22px;letter-spacing:-1px}
+h1{font-size:24px;line-height:1.1;letter-spacing:-.6px;margin:0;font-weight:750}
+.sub,.hint{color:var(--muted);font-size:13px;margin-top:6px;line-height:1.5}
+form{display:grid;grid-template-columns:1fr 1fr;column-gap:16px;align-items:end}
+form>label,form>#room,form>#password{grid-column:1/-1}
+label{display:block;font-size:12px;font-weight:700;letter-spacing:.025em;color:#455148;margin:15px 0 7px}
+input,select{width:100%;min-width:0;border:1px solid #cbd3cc;background:#fff;color:var(--ink);border-radius:3px;padding:12px 13px;font:inherit;font-size:14px;outline:none;transition:border-color .15s,box-shadow .15s}
+input:focus,select:focus{border-color:var(--green);box-shadow:0 0 0 2px #245c3b18}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+button{margin-top:20px;width:100%;border:1px solid var(--green);border-radius:3px;padding:13px 15px;background:var(--green);color:#fff;font-weight:700;font-size:14px;letter-spacing:.01em;cursor:pointer;transition:background .15s,border-color .15s}
+button:hover{background:#19472d;border-color:#19472d}
+button:disabled{opacity:.55;cursor:wait}
+#stop{background:#fff;color:var(--ink);border-color:#bfc9c1;margin-top:10px}
+#stop:hover{background:#f4f6f3}
+.status{margin-top:20px;padding:14px 15px;border:1px solid var(--line);border-left:3px solid #87958b;background:#f7f8f6;color:#455148;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+.training{margin-top:18px;padding:18px 18px 16px;border:1px solid var(--line);background:#fff;border-radius:0}
+.training h2{font-size:15px;letter-spacing:-.15px;margin:0 0 10px;font-weight:700}
+.training select{background:#fff}
+.training button{margin-top:10px;padding:11px;font-size:13px}
+.metrics{font-size:12px;color:var(--muted);line-height:1.7;margin-top:10px;white-space:pre-line}
+.country-note{font-size:12px;color:var(--muted);line-height:1.5;margin-top:9px}
+.country-current{font-size:13px;color:var(--ink);margin-top:9px}
+#trainingCenter{display:none!important}
+main>.hint{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
+@media(max-width:600px){body{padding:16px 10px}main{padding:22px 18px 20px}.brand{margin-bottom:20px}form{grid-template-columns:1fr}.row{grid-template-columns:1fr 1fr}h1{font-size:22px}}
+</style></head><body><main>
 <div class="brand"><div class="logo">E</div><div><h1>ERV Bot</h1><div class="sub">Conexión HaxBall desde tu navegador</div></div></div>
 <form id="form">
 <label for="room">Enlace de la sala HaxBall</label><input id="room" type="url" placeholder="https://www.haxball.com/play?c=..." required>
