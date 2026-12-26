@@ -501,7 +501,7 @@ r.onPlayerTeamChange=pid=>{
  if(String(pid)===String(r.currentPlayerId)&&teamId(r.currentPlayer)===0){role='spectator';r.setKeyState(0)}
 };
 report({status:'connected',roomConnected:true,roomConfigured:true,roomId,botName:name,avatar,ticks:0,role:'waiting',error:null});
-try{r.sendChat(name+' conectado.')}catch(_){}
+// No enviar mensajes automáticos al chat al conectar.
 },
 onClose:reason=>{
 const code=reason?.code??reason?.a1??null;
