@@ -77,7 +77,7 @@ main>.hint{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
 <button id="join" type="submit">Join room</button><button id="stop" type="button">Disconnect</button>
 </form>
 <div class="status" id="status">Ready. Use only your own rooms, private rooms, or rooms where you have the host’s permission.</div>
-<section class="training" id="trainingCenter"><h2>Neural model and match data</h2><label for="mode">ERV mode</label><select id="mode"><option value="learn" selected>Learn while playing</option><option value="play">Play without recording</option></select><div class="metrics" id="samples">Loading knowledge...</div><div class="metrics" id="analysis">ERV will use its saved knowledge to make decisions.</div><div class="hint">ERV uses its tactical planner for movement, defending, passing, and shooting. The PPO model is still being evaluated and will not control live matches until it passes real-world tests. Neon stores match history; it does not train model weights by itself.</div></section><section class="training"><h2>ERV country</h2><label for="countrySelect">Selected country</label><select id="countrySelect"></select><div class="country-current" id="countryCurrent">🇦🇷 Argentina</div><div class="country-note" id="countryNote">The flag is sent to HaxBall as a two-letter country code. If ERV is already connected, disconnect and rejoin to apply the change.</div></section><section class="training"><h2>HaxBall chat</h2><label for="chatMessage">Message to send in the room</label><input id="chatMessage" maxlength="200" placeholder="Enter the message you want ERV to send..." autocomplete="off"><button id="sendChat" type="button">Send to chat</button><div class="hint" id="chatStatus">Connect ERV to a room before sending messages.</div></section><div class="hint">ERV connects from this browser. Keep this tab open while it is playing. Closing the tab disconnects the bot.</div>
+<section class="training" id="trainingCenter"><h2>Neural model and match data</h2><label for="mode">Playing mode</label><select id="mode" disabled><option value="play" selected>Play with saved tactics · recording off</option></select><div class="metrics" id="samples">Loading knowledge...</div><div class="metrics" id="analysis">ERV will use its saved knowledge to make decisions.</div><div class="hint">ERV uses its tactical planner for movement, defending, passing, and shooting. The PPO model is still being evaluated and will not control live matches until it passes real-world tests. Neon stores match history; it does not train model weights by itself.</div></section><section class="training"><h2>ERV country</h2><label for="countrySelect">Selected country</label><select id="countrySelect"></select><div class="country-current" id="countryCurrent">🇦🇷 Argentina</div><div class="country-note" id="countryNote">The flag is sent to HaxBall as a two-letter country code. If ERV is already connected, disconnect and rejoin to apply the change.</div></section><section class="training"><h2>HaxBall chat</h2><label for="chatMessage">Message to send in the room</label><input id="chatMessage" maxlength="200" placeholder="Enter the message you want ERV to send..." autocomplete="off"><button id="sendChat" type="button">Send to chat</button><div class="hint" id="chatStatus">Connect ERV to a room before sending messages.</div></section><div class="hint">ERV connects from this browser. Keep this tab open while it is playing. Closing the tab disconnects the bot.</div>
 </main>
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/json5.min.js"></script>
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/pako-jszip.min.js"></script>
@@ -116,7 +116,7 @@ function initCountrySelector(){
 initCountrySelector();
 const form=$('form'),statusBox=$('status'),joinBtn=$('join');
 let joined=null,pending=null,active=false,ticks=0,lastKick=0,lastReport=0,role='waiting',roomId=null,joinWatchdog=null;
-let mode='learn',lastSample=0;
+let mode='play',lastSample=0;
 let lastScoringTouch=null,goalCelebration=null;
 const passRequests=new Map(), requestSignals=new Map(), kickInputStates=new Map(), kickRequestSignals=new Map();
 function registerPassRequest(id,message){
@@ -193,13 +193,13 @@ async function flushTraining(){
     document.getElementById('analysis').textContent='Match history synced to Neon: '+uploadedCount+' events saved to the cloud.';
   }catch(error){trainingQueue.unshift(...batch);if(trainingQueue.length>1000)trainingQueue.length=1000;console.warn('ERV cloud training:',error)}
 }
-setInterval(flushTraining,15000);
+// No training uploads during play. Existing Neon history is retained read-only.
 function loadExamples(){try{return JSON.parse(localStorage.getItem(DATA_KEY)||'[]')}catch(_){return []}}
 let examples=loadExamples();
 function saveExample(item){examples.push(item);trainingQueue.push(item);if(examples.length>12000)examples=examples.slice(-12000);if(trainingQueue.length>1000)trainingQueue.shift();try{localStorage.setItem(DATA_KEY,JSON.stringify(examples))}catch(_){say('Storage is full; export your data.')}document.getElementById('samples').textContent=examples.length+' situaciones guardadas · '+uploadedCount+' en la nube'}
 function observe(r,ball,players,velocities){const now=Date.now();if(now-lastSample<900||!ball)return;lastSample=now;const ps=players.filter(p=>p&&p.disc).map(p=>({id:p.id,team:teamId(p),pos:point(p.disc,false),velocity:velocities.get(p.id)||{x:0,y:0}})).filter(p=>p.pos);if(!ps.length)return;saveExample({t:now,kind:'observation',ball,ballVelocity:velocities.get('ball')||{x:0,y:0},players:ps});learned.observations++;if(ticks%90===0){updateLearningStats();document.getElementById('analysis').textContent='Registrando '+ps.length+' jugadores: posiciones, desplazamientos y trayectorias.'}}
 document.getElementById('samples').textContent=examples.length+' situaciones guardadas';
-document.getElementById('analysis').textContent='Modelo neuronal preentrenado: se carga al abrir el panel. El registro de partidas comienza al entrar a una sala.';document.getElementById('mode').addEventListener('change',e=>{mode=e.target.value;document.getElementById('analysis').textContent=mode==='learn'?'Registro activo: ERV juega y guarda situaciones para análisis posterior.':'Registro pausado: ERV juega sin guardar nuevas situaciones.';if(joined)joined.setKeyState(0);});
+document.getElementById('analysis').textContent='Modelo neuronal preentrenado: se carga al abrir el panel. El registro de partidas comienza al entrar a una sala.';document.getElementById('mode').value='play';document.getElementById('analysis').textContent='Recording is disabled. ERV plays using its existing tactical code and saved policy.';
 // El aprendizaje se conserva en Neon; no se requiere exportación manual.
 // El historial persistente no se borra desde el panel público.
 function say(s){statusBox.textContent=s}
@@ -390,7 +390,7 @@ function think(r){
  const ballV=estimateVelocity(ball,previousBall);velocities.set('ball',ballV);previousBall={pos:ball,at:now};
  const ballForecast=sampleExactBallPath(r);
  for(const p of players){if(!p?.disc)continue;const pos=point(p.disc,false);if(!pos)continue;const old=previousPlayers.get(p.id);velocities.set(p.id,estimateVelocity(pos,old));previousPlayers.set(p.id,{pos,at:now})}
- if(mode==='learn')observe(r,ball,players,velocities);
+ // Match learning is deliberately disabled: use existing tactics without collecting new examples.
  if(!me||(team!==1&&team!==2)){role='spectator';r.setKeyState(0);return}
  const mine=point(r.getPlayerDisc?.(r.currentPlayerId)||me.disc,false);if(!mine){r.setKeyState(0);return}
  if(runGoalCelebration(r,team,mine,players,now))return;
@@ -406,7 +406,7 @@ function think(r){
    mineVelocity:velocities.get(r.currentPlayerId)||{x:0,y:0},
    players:tacticalPlayers,goalX:420,ballPredictions:ballForecast,passRequests:[...passRequests.values()].filter(q=>q.until>Date.now())
   });
-  if(mode==='learn'&&patternMemory){patternMemory.seedVideoReview();patternMemory.observe({team,selfId:r.currentPlayerId,mine,ball,players:tacticalPlayers,decision,now});}
+  // Saved video patterns remain untouched. No in-match pattern learning or writes.
   role=decision.role;
   // Vitor Kloy's MIT lookahead planner is used as a second-stage dribble
   // evaluator only while ERV itself controls the ball. Team decisions
@@ -531,7 +531,7 @@ onConnInfo:(state,extraInfo)=>{
 onOpen:r=>{
  if(joinWatchdog){clearTimeout(joinWatchdog);joinWatchdog=null}
  joined=r;pending=null;active=true;joinBtn.disabled=false;
-say(mode==='learn'?'Connected. Match recording is active; ERV is observing and saving match data.':'Connected. Match recording is paused.');
+say('Connected. Playing with saved tactics. Match recording is disabled.');
 r.onPlayerChat=(playerId,message)=>registerPassRequest(playerId,message);
 r.onPlayerInputChange=(playerId,inputValue)=>registerKickPassRequest(r,playerId,inputValue);
 r.onPlayerBallKick=player=>{
