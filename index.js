@@ -45,7 +45,7 @@ h1{font-size:23px;margin:0}.sub,.hint{color:#9eacc9;font-size:13px;margin-top:5p
 label{display:block;font-size:13px;color:#c6d2eb;margin:17px 0 7px}input{width:100%;border:1px solid #354565;background:#0c1428;color:#fff;border-radius:10px;padding:13px 14px;font-size:15px;outline:none}
 .row{display:grid;grid-template-columns:1fr 1fr;gap:12px}button{margin-top:22px;width:100%;border:0;border-radius:10px;padding:14px;background:#dce6ff;color:#111827;font-weight:800;font-size:15px;cursor:pointer}button:disabled{opacity:.55}
 #stop{background:#354565;color:white;margin-top:10px}.status{margin-top:18px;padding:13px;border:1px solid #354565;background:#0c1428;border-radius:10px;color:#c6d2eb;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
-.training{margin-top:18px;padding:14px;border:1px solid #354565;background:#0c1428;border-radius:12px}.training h2{font-size:15px;margin:0 0 10px}.training select{width:100%;border:1px solid #354565;background:#131b30;color:#fff;border-radius:9px;padding:11px}.training button{margin-top:10px;padding:10px;font-size:13px}.metrics{font-size:12px;color:#aebcda;line-height:1.7;margin-top:10px;white-space:pre-line}.country-note{font-size:12px;color:#9eacc9;line-height:1.5;margin-top:9px}.country-current{font-size:13px;color:#c6d2eb;margin-top:9px}</style></head><body><main>
+.training{margin-top:18px;padding:14px;border:1px solid #354565;background:#0c1428;border-radius:12px}.training h2{font-size:15px;margin:0 0 10px}.training select{width:100%;border:1px solid #354565;background:#131b30;color:#fff;border-radius:9px;padding:11px}.training button{margin-top:10px;padding:10px;font-size:13px}.metrics{font-size:12px;color:#aebcda;line-height:1.7;margin-top:10px;white-space:pre-line}.country-note{font-size:12px;color:#9eacc9;line-height:1.5;margin-top:9px}.country-current{font-size:13px;color:#c6d2eb;margin-top:9px}#trainingCenter{display:none!important}</style></head><body><main>
 <div class="brand"><div class="logo">E</div><div><h1>ERV Bot</h1><div class="sub">Conexión HaxBall desde tu navegador</div></div></div>
 <form id="form">
 <label for="room">Enlace de la sala HaxBall</label><input id="room" type="url" placeholder="https://www.haxball.com/play?c=..." required>
@@ -93,6 +93,7 @@ initCountrySelector();
 const form=$('form'),statusBox=$('status'),joinBtn=$('join');
 let joined=null,pending=null,active=false,ticks=0,lastKick=0,lastReport=0,role='waiting',roomId=null;
 let mode='learn',lastSample=0;
+let lastScoringTouch=null,goalCelebration=null;
 const passRequests=new Map(), requestSignals=new Map(), kickInputStates=new Map(), kickRequestSignals=new Map();
 function registerPassRequest(id,message){
  const raw=String(message||'').trim().toLowerCase();
@@ -316,6 +317,26 @@ function readFieldBounds(r){
  }
  return{halfX:420,halfY:187,goalHalf:43};
 }
+function runGoalCelebration(r,team,mine,players,now){
+ if(!goalCelebration)return false;
+ if(now>=goalCelebration.until||team!==goalCelebration.team){
+  goalCelebration=null;
+  return false;
+ }
+ const scorer=(players||[]).find(p=>String(p?.id)===String(goalCelebration.scorerId));
+ const scorerPos=point(scorer?.disc,false);
+ if(!scorerPos){
+  if(now-goalCelebration.startedAt>700)goalCelebration=null;
+  return true;
+ }
+ const gap=dist(mine,scorerPos);
+ const move=gap>42?direction(scorerPos.x-mine.x,scorerPos.y-mine.y):{x:0,y:0};
+ const elapsed=now-goalCelebration.startedAt;
+ const kickPulse=(elapsed%180)<90;
+ role='celebrating';
+ r.setKeyState(keys(move.x,move.y,kickPulse));
+ return true;
+}
 function think(r){
  ticks++;
   const me=r.currentPlayer,team=teamId(me),ball=point(r.getBall?.(),false),players=Array.isArray(r.state?.players)?r.state.players:[],now=Date.now();
@@ -334,6 +355,7 @@ function think(r){
  if(mode==='learn')observe(r,ball,players,velocities);
  if(!me||(team!==1&&team!==2)){role='spectator';r.setKeyState(0);return}
  const mine=point(r.getPlayerDisc?.(r.currentPlayerId)||me.disc,false);if(!mine){r.setKeyState(0);return}
+ if(runGoalCelebration(r,team,mine,players,now))return;
  const opponentTeam=team===1?2:1;
  const liveMates=players.filter(p=>p&&p.id!==r.currentPlayerId&&teamId(p)===team&&point(p.disc,false));
  const liveOpponents=players.filter(p=>p&&teamId(p)===opponentTeam&&point(p.disc,false));
@@ -450,14 +472,28 @@ joined=r;pending=null;active=true;joinBtn.disabled=false;
 say(mode==='learn'?'Conectado. Registro de partida activo; ERV observa y guarda experiencias.':'Conectado. Registro pausado.');
 r.onPlayerChat=(playerId,message)=>registerPassRequest(playerId,message);
 r.onPlayerInputChange=(playerId,inputValue)=>registerKickPassRequest(r,playerId,inputValue);
+r.onPlayerBallKick=player=>{
+ const kicker=player&&typeof player==='object'?player:(r.state?.players||[]).find(p=>String(p?.id)===String(player));
+ if(kicker)lastScoringTouch={id:kicker.id,team:teamId(kicker),at:Date.now()};
+};
+r.onTeamGoal=goalTeam=>{
+ const scoredTeam=typeof goalTeam==='number'?goalTeam:teamId(goalTeam);
+ const ownTeam=teamId(r.currentPlayer),now=Date.now(),touch=lastScoringTouch;
+ goalCelebration=null;
+ if(scoredTeam===ownTeam&&touch&&touch.team===scoredTeam&&now-touch.at<8000){
+  goalCelebration={team:scoredTeam,scorerId:touch.id,startedAt:now,until:now+2600};
+ }
+ lastScoringTouch=null;
+};
 r.onPlayerLeave=(player)=>{
  const id=player?.id;
  passRequests.delete(id);requestSignals.delete(id);
  kickInputStates.delete(String(id));kickRequestSignals.delete(String(id));
+ if(lastScoringTouch&&String(lastScoringTouch.id)===String(id))lastScoringTouch=null;
 };
 r.onGameTick=()=>{try{think(r);report({status:'connected',roomConnected:true,roomConfigured:true,roomId,botName:name,avatar,ticks,role,error:null})}catch(err){console.error('ERV tick:',err)}};
-r.onGameStart=()=>{role='starting';r.setKeyState(0)};
-r.onGameStop=()=>{role='paused';r.setKeyState(0)};
+r.onGameStart=()=>{role='starting';lastScoringTouch=null;goalCelebration=null;r.setKeyState(0)};
+r.onGameStop=()=>{role='paused';lastScoringTouch=null;goalCelebration=null;r.setKeyState(0)};
 r.onPlayerTeamChange=pid=>{
  kickInputStates.delete(String(pid));kickRequestSignals.delete(String(pid));
  const changed=(r.state?.players||[]).find(p=>String(p?.id)===String(pid));
