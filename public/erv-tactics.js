@@ -184,6 +184,22 @@
     return { minimum, blocked };
   }
 
+  // Estimate ball travel time using the HaxBall kick acceleration and speed
+  // caps (per-tick units). The former distance/560 shortcut predicted passes
+  // several times too early, so receivers and defenders were evaluated at
+  // the wrong moment.
+  function estimateKickFlight(distance, velocity) {
+    let remaining = Math.max(0, distance - 18);
+    let speed = clamp(Math.hypot(velocity.x, velocity.y) / TICKS_PER_SECOND, 0, 1.75);
+    let ticks = 0;
+    while (remaining > 0 && ticks < 300) {
+      speed = Math.min(1.75, speed + 0.07);
+      remaining -= Math.max(0.35, speed);
+      ticks++;
+    }
+    return clamp((ticks + 2) / TICKS_PER_SECOND, 0.08, 5);
+  }
+
   function decide(input) {
     activeBounds = normalizeBounds(input.fieldBounds);
     const team = input.team;
@@ -243,7 +259,7 @@
       gap: dist(predictPlayer(p, 0.08), ballNow)
     })).sort((a, b) => a.gap - b.gap);
     const closest = closestAll[0] || null;
-    const owner = closest && closest.gap < 43 ? {
+    const owner = closest && closest.gap < 34 ? {
       ...closest.player,
       future: predictPlayer(closest.player, 0.12),
       gap: closest.gap
@@ -472,7 +488,7 @@
       function addCandidate(mate, kind, receivePoint, aimPoint = receivePoint, bankWall = null) {
         const length = dist(ball, aimPoint);
         if (length < 38 || length > 430) return;
-        const flight = clamp(length / 560, 0.13, 1.02);
+        const flight = estimateKickFlight(length, ballVelocity);
         const lane = laneSafety(ball, aimPoint, flight, opponents, ballAt, bankWall);
         const open = closestDistance(opponents, receivePoint, flight);
         const receiverAtArrival = predictPlayer(mate, flight);
@@ -535,7 +551,7 @@
 
       for (const mate of own) {
         if (String(mate.id) === String(selfId)) continue;
-        const directFlight = clamp(dist(ball, mate.pos) / 560, 0.13, 0.9);
+        const directFlight = estimateKickFlight(dist(ball, mate.pos), ballVelocity);
         const futurePoint = predictPlayer(mate, directFlight + 0.06);
         const v = safeVelocity(mate.velocity);
         const forwardRun = clamp(v.x * attack, -180, 260);
@@ -600,7 +616,7 @@
           const forward = (point.x-origin.x)*attack;
           const awayFromGoal = dist(point,ourGoal)-dist(origin,ourGoal);
           if (forward < 28 || awayFromGoal < 36) continue;
-          const travel = clamp(dist(origin,point)/610,0.16,0.58);
+          const travel = estimateKickFlight(dist(origin,point), ballVelocity);
           const lane = laneSafety(origin,point,travel,blockers,ballAt);
           const room = closestDistance(blockers,point,travel);
           const score = Math.min(lane.minimum,135)*0.92
@@ -627,7 +643,7 @@
         .map(k => k * mouth);
       for (const y of goalYs) {
         const point = { x: theirGoal.x, y };
-        const flight = clamp(goalDistance / 650, 0.12, 0.95);
+        const flight = estimateKickFlight(goalDistance, ballVelocity);
         const safety = laneSafety(ballSoon, point, flight, opponents, ballAt);
         const keeperPos = goalie ? predictPlayer(goalie, flight) : null;
         const keeperGap = keeperPos ? dist(keeperPos, point) : 220;
@@ -725,12 +741,12 @@
       const goalie = opponents.filter(p => Math.abs(p.pos.x - theirGoal.x) < 145)
         .sort((a,b)=>dist(a.pos,theirGoal)-dist(b.pos,theirGoal))[0] || null;
       const goalieGap = goalie ? dist(predictPlayer(goalie,0.22),theirGoal) : 180;
-      const closeToGoal = goalDistance < 560;
+      const closeToGoal = goalDistance < 620;
       const strongShot = bestShot && !bestShot.blocked
         && bestShot.lane > 22 && bestShot.score > 92;
       const keeperOut = Boolean(goalie && goalieGap > 72);
       const emptyNetShot = Boolean(bestShot && !bestShot.hasGoalie
-        && !bestShot.blocked && bestShot.lane > 30 && goalDistance < 620);
+        && !bestShot.blocked && bestShot.lane > 24 && goalDistance < 700);
       const keeperBeatenShot = Boolean(bestShot && bestShot.hasGoalie
         && bestShot.keeper > 66 && bestShot.lane > 28 && !bestShot.blocked
         && goalDistance < 500);
@@ -778,8 +794,8 @@
       );
       const shotOpportunity = Boolean(bestShot && !bestShot.blocked
         && bestShot.lane > 22 && bestShot.successProbability >= 55
-        && goalDistance < 520
-        && (nearestOpponentToBall > 34 || bestShot.successProbability >= 76));
+        && goalDistance < 650
+        && (nearestOpponentToBall > 34 || bestShot.successProbability >= 70));
       const shotOverridesPass = !passIsClearlyBetter || shotClearlyWins
         || (shotOpportunity && bestShot.successProbability >= 68
           && bestShot.score >= (bestPass ? bestPass.score - 8 : 0));
@@ -886,7 +902,7 @@
                 x: boundX(ballSoon.x + fakeDirection.x * 34, 24),
                 y: boundY(ballSoon.y + fakeDirection.y * 34, 18)
               };
-              const flight = clamp(length / 560, 0.16, 0.38);
+              const flight = estimateKickFlight(length, ballVelocity);
               const lane = laneSafety(ballSoon, exit, flight, opponents, ballAt);
               const exitSpace = closestDistance(opponents, exit, flight + 0.12);
               const predictedDefender = predictPlayer(defender, flight);
@@ -919,7 +935,7 @@
               };
               const forward = (end.x-ballSoon.x)*attack;
               if (forward < 24) continue;
-              const flight = clamp(length/560,0.13,0.32);
+              const flight = estimateKickFlight(length, ballVelocity);
               const lane = laneSafety(ballSoon,end,flight,opponents,ballAt);
               const room = closestDistance(opponents,end,flight+0.12);
               const defenderGap = opponents.reduce((best,o) =>
@@ -947,7 +963,7 @@
           for (const wall of [-wallY,wallY]) {
             const wallPoint={x:boundX(ballSoon.x+attack*Math.min(105,activeBounds.halfX*0.22),60),y:wall};
             const landing={x:boundX(ballSoon.x+attack*Math.min(185,activeBounds.halfX*0.38),35),y:boundY(wall>0?ballSoon.y-62:ballSoon.y+62,25)};
-            const flight=clamp(dist(ballSoon,landing)/560,0.22,0.48);
+            const flight=estimateKickFlight(dist(ballSoon,landing),ballVelocity);
             const lane=laneSafety(ballSoon,wallPoint,flight*0.72,opponents,ballAt);
             const landingRoom=closestDistance(opponents,landing,flight);
             const score=Math.min(lane.minimum,120)*0.8+Math.min(landingRoom,170)*0.95
@@ -991,7 +1007,7 @@
           role = "dribbling";
           reason = "conducir y esquivar al defensor por el carril con más espacio";
         }
-        planCount += dribbleOptions.length + (bestSelfPass ? 39 : 0) + (bestFeint ? 12 : 0) + (wallSelfPass ? 2 : 0) + 729;
+        planCount += dribbleOptions.length + (bestSelfPass ? 39 : 0) + (bestFeint ? 12 : 0) + (wallSelfPass ? 2 : 0);
       }
 
       // Do not collide/body the defender. Get to the correct side of the ball
@@ -1004,17 +1020,24 @@
         x: ball.x - aim.x * 31,
         y: ball.y - aim.y * 31
       };
-      if (playerBallDistance < 34 && alignment > 0.72) {
-        // Do not blindly kick the ball into a defender while trying to dribble.
-        // High-value shots/passes are already scored separately; ordinary
-        // carries require a genuinely open lane and a little separation.
-        const kickFlight = clamp(dist(ball, aimPoint) / 610, 0.12, 0.65);
+      const deliberateKick = [
+        "shooting","passing","bank-passing","danger-pass",
+        "safe-clearance","defensive-clearance","own-goal-clear",
+        "self-pass","wall-self-pass"
+      ].includes(role);
+      const contactDistance = role === "shooting" ? 39 : 36;
+      const alignmentThreshold = role === "shooting" ? 0.62
+        : (role === "passing" || role === "bank-passing" || role === "danger-pass") ? 0.64
+        : 0.50;
+      if (playerBallDistance < contactDistance && alignment > alignmentThreshold) {
+        // A kick is only sent for a selected shot/pass/clearance. Every one of
+        // those roles must be allowed to execute its chosen action; previously
+        // clearances and self-passes were planned but never actually kicked.
+        const kickFlight = estimateKickFlight(dist(ball, aimPoint), ballVelocity);
         const kickLane = laneSafety(ball, aimPoint, kickFlight, opponents, ballAt);
-        const nearestPressure = closestDistance(opponents, ball, 0.12);
-        const deliberateKick = role === "shooting" || role === "passing"
-          || role === "bank-passing" || role === "danger-pass";
-        // Carrying is not a pass: avoid kicking the ball away during a turn.
-        if (deliberateKick && !kickLane.blocked && kickLane.minimum > 24) {
+        const minimumLane = role === "shooting" ? 16
+          : (role === "passing" || role === "bank-passing" || role === "danger-pass") ? 18 : 8;
+        if (deliberateKick && !kickLane.blocked && kickLane.minimum > minimumLane) {
           kick = true;
           target = { x: ball.x + aim.x * 95, y: ball.y + aim.y * 95 };
         } else {
