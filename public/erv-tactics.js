@@ -339,6 +339,42 @@
         : rank === 0);
     const laneClear = (a, b, time) => laneSafety(a, b, time || dist(a, b) / 520, opponents, ballAt);
 
+    function chooseInterceptPoint(player, horizons) {
+      const candidates = [];
+      const teammates = own.filter(p => String(p.id) !== String(player.id));
+      for (const time of horizons) {
+        const point = ballAt(time);
+        const ownArrival = estimateArrival(player, point);
+        const predictedSelf = predictPlayer(player, time);
+        const missDistance = dist(predictedSelf, point);
+        const rivalArrivals = opponents.map(p => estimateArrival(p, point));
+        const teammateArrivals = teammates.map(p => estimateArrival(p, point));
+        const rivalArrival = rivalArrivals.length ? Math.min(...rivalArrivals) : 2;
+        const teammateArrival = teammateArrivals.length ? Math.min(...teammateArrivals) : 2;
+        const margin = time - ownArrival;
+        const rivalMargin = rivalArrival - ownArrival;
+        const space = closestDistance(opponents, point, time);
+        // Long forecasts are useful, but less trustworthy: player contact,
+        // blocks and rebounds may change the path on the next game tick.
+        const certainty = ballSamples.length
+          ? (time <= 0.20 ? 1 : Math.exp(-0.9 * (time - 0.20)))
+          : Math.exp(-1.05 * time);
+        let score = clamp(margin, -1.1, 0.85) * 225
+          + clamp(rivalMargin, -0.9, 1.0) * 78
+          + Math.min(space, 155) * 0.12
+          - time * 48
+          - missDistance * 0.24
+          + certainty * 22;
+        if (margin >= -0.04) score += 22;
+        if (rivalArrival + 0.055 < ownArrival) score -= 58;
+        if (teammateArrival + 0.09 < ownArrival) score -= 36;
+        candidates.push({ point, time, arrival: ownArrival, margin, rivalArrival, score, certainty });
+      }
+      candidates.sort((a, b) => b.score - a.score);
+      return candidates[0] || null;
+    }
+
+
     let target = { x: ballSoon.x, y: ballSoon.y };
     let aimPoint = theirGoal;
     let kick = false;
@@ -554,10 +590,19 @@
           + emptyNetBonus + keeperOutBonus + cornerBonus
           - angleCost - distanceCost
           - (safety.blocked ? 105 : 0);
+        const laneFactor = clamp((safety.minimum - 18) / 118, 0, 1);
+        const keeperFactor = goalie ? clamp((keeperGap - 18) / 120, 0, 1) : 1;
+        const distanceFactor = clamp(1 - Math.max(0, goalDistance - 155) / 650, 0.18, 1);
+        const angleFactor = clamp(1 - Math.abs(y - ballSoon.y) / (goalDistance + 75), 0.30, 1);
+        let successProbability = 8 + laneFactor * 38 + keeperFactor * 30
+          + distanceFactor * 18 + angleFactor * 6;
+        if (safety.blocked) successProbability -= 28;
+        if (safety.minimum < 28) successProbability -= 8;
+        successProbability = Math.round(clamp(successProbability, 2, 98));
         options.push({
           point, score, lane: safety.minimum, keeper: keeperGap,
           keeperAway: keeperAwayFromLine, hasGoalie: Boolean(goalie),
-          blocked: safety.blocked, flight
+          blocked: safety.blocked, flight, successProbability
         });
       }
       return options.sort((a, b) => b.score - a.score);
@@ -672,11 +717,17 @@
         emptyNetShot || keeperBeatenShot || soloShotWindow
         || (closeToGoal && strongShot && bestShot.score >= (bestPass ? bestPass.score - 8 : 0))
       );
-      const shootNow = Boolean(shotClearlyWins)
-        && !requestedPass && !keeperDrawPass
-        && (!passIsClearlyBetter || emptyNetShot || keeperBeatenShot
-          || (!teammateInFrontOfGoal && goalDistance < 170)
-          || (bestPass && bestShot.score > bestPass.score + 12));
+      const shotOpportunity = Boolean(bestShot && !bestShot.blocked
+        && bestShot.lane > 22 && bestShot.successProbability >= 55
+        && goalDistance < 520
+        && (nearestOpponentToBall > 34 || bestShot.successProbability >= 76));
+      const shotOverridesPass = !passIsClearlyBetter || shotClearlyWins
+        || (shotOpportunity && bestShot.successProbability >= 68
+          && bestShot.score >= (bestPass ? bestPass.score - 8 : 0));
+      const shootNow = Boolean(shotClearlyWins || shotOpportunity)
+        && (!requestedPass || bestShot.successProbability >= 82)
+        && (!keeperDrawPass || bestShot.successProbability >= 84)
+        && shotOverridesPass;
 
       if (ownGoalDistance < 155 || emergencyDanger) {
         if (safePassOut) {
@@ -702,7 +753,8 @@
       } else if (shootNow) {
         aimPoint = bestShot.point;
         role = "shooting";
-        reason = "remate al sector del arco con mejor línea y menor cobertura";
+        reason = "oportunidad de remate detectada: "+bestShot.successProbability+"% estimado, línea "+Math.round(bestShot.lane);
+        prediction.shotSuccessProbability = bestShot.successProbability;
       } else if (passIsClearlyBetter) {
         aimPoint = bestPass.point;
         role = bestPass.kind === "bank-pass" ? "bank-passing" : "passing";
@@ -1028,18 +1080,16 @@
           : "guardar el arco; el defensor asignado sale a presionar";
       } else if (shouldPress) {
         // One designated non-keeper attacks the future ball lane; remaining players protect space.
-        const interceptTimes = [0.08, 0.16, 0.24, 0.34, 0.46, 0.6, 0.76];
-        let bestIntercept = null;
-        for (const t of interceptTimes) {
-          const point = ballAt(t);
-          const arrival = estimateArrival(own[0], point);
-          const margin = t - arrival;
-          const score = margin * 210 - dist(predictPlayer(own[0], t), point) * 0.31;
-          if (!bestIntercept || score > bestIntercept.score) bestIntercept = { point, score, t };
-        }
-        target = bestIntercept ? bestIntercept.point : ballSoon;
+        const bestIntercept = chooseInterceptPoint(own[0],
+          [0.04,0.08,0.12,0.18,0.24,0.32,0.42,0.55,0.70,0.84]);
+        target = bestIntercept ? bestIntercept.point : ballNow;
         role = "pressing";
-        reason = "interceptar el punto futuro, no correr detrás de la posición actual";
+        reason = "interceptar el mejor punto alcanzable de varias trayectorias y recalcularlo en cada tick";
+        if (bestIntercept) {
+          prediction.interceptTime = Number(bestIntercept.time.toFixed(2));
+          prediction.interceptMargin = Number(bestIntercept.margin.toFixed(2));
+          prediction.interceptRivalArrival = Number(bestIntercept.rivalArrival.toFixed(2));
+        }
         if (dist(mine, ball) < 40) {
           const bestClear = safeClearanceCandidates(ball)[0];
           const clearTarget = bestClear?.point || {
@@ -1099,9 +1149,16 @@
       planCount = 6;
     } else {
       if (rank === 0) {
-        target = ballSoon;
+        const bestIntercept = chooseInterceptPoint(own[0],
+          [0.03,0.06,0.10,0.14,0.18,0.24,0.32,0.42,0.55,0.70,0.84]);
+        target = bestIntercept ? bestIntercept.point : ballNow;
         role = "intercepting";
-        reason = "llegar primero al punto futuro de la pelota";
+        reason = "leer varios puntos de llegada y corregir la intercepción según la trayectoria real";
+        if (bestIntercept) {
+          prediction.interceptTime = Number(bestIntercept.time.toFixed(2));
+          prediction.interceptMargin = Number(bestIntercept.margin.toFixed(2));
+          prediction.interceptRivalArrival = Number(bestIntercept.rivalArrival.toFixed(2));
+        }
       } else {
         target = chooseSupportSpot(rank);
         role = "supporting";
