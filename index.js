@@ -1,9 +1,44 @@
 const express = require("express");
+const http = require("http");
+const httpProxy = require("http-proxy");
 const { Pool } = require("pg");
 const path = require("path");
 const app = express();
 app.use(express.json({limit:"100kb"}));
 app.use(express.static(path.join(__dirname, "public")));
+const server = http.createServer(app);
+const haxballProxy = httpProxy.createProxyServer({ws:true, xfwd:true, changeOrigin:true});
+haxballProxy.on("error",(err,req,res)=>{
+  console.error("HaxBall upstream proxy error:",err.message);
+  if(res && typeof res.writeHead==="function" && !res.headersSent){
+    res.writeHead(502,{"Content-Type":"application/json"});
+    res.end(JSON.stringify({ok:false,error:"haxball_upstream_unavailable",detail:err.message}));
+  }else if(res && typeof res.destroy==="function"){res.destroy();}
+});
+// Fixed upstreams only: this is a HaxBall relay, not an arbitrary/open proxy.
+app.use("/rs", (req,res)=>{
+  req.url="/rs"+req.url;
+  haxballProxy.web(req,res,{
+    target:"https://www.haxball.com",
+    changeOrigin:true,
+    secure:true,
+    headers:{origin:"https://www.haxball.com"}
+  });
+});
+server.on("upgrade",(req,socket,head)=>{
+  if(req.url==="/client"){
+    haxballProxy.ws(req,socket,head,{
+      target:"wss://p2p2.haxball.com",
+      changeOrigin:true,
+      secure:true,
+      headers:{origin:"https://www.haxball.com"}
+    });
+    return;
+  }
+  socket.destroy();
+});
+app.get("/proxy-health",(_req,res)=>res.json({ok:true,service:"ERV HaxBall relay"}));
+
 const pool = process.env.DATABASE_URL ? new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: { rejectUnauthorized: false },
@@ -481,17 +516,11 @@ roomId=parseId($('room').value.trim());
 const name=$('name').value.trim()||'ERV',avatar=$('avatar').value.trim()||'17';
 joinBtn.disabled=true;say('Generating HaxBall identity…');
 report({status:'connecting',roomConfigured:true,roomId,botName:name,avatar,ticks:0,role:'generating_identity',error:null,roomConnected:false});
-// The public node-haxball proxy sleeps when idle. Wake it before asking HaxBall's
-// master server for the room, otherwise the client can remain at state 0.
-say('Waking HaxBall connection service…');
-const wakeController=new AbortController();
-const wakeTimer=setTimeout(()=>wakeController.abort(),70000);
-try{
- await fetch('https://node-haxball.onrender.com/status',{method:'GET',mode:'no-cors',cache:'no-store',signal:wakeController.signal});
-}catch(wakeError){
- throw new Error('HaxBall connection service did not respond. The public proxy may be offline or waking up. Try again shortly.');
-}finally{clearTimeout(wakeTimer)}
-const API=abcHaxballAPI(window,{proxy:{WebSocketUrl:'wss://node-haxball.onrender.com/',HttpUrl:'https://node-haxball.onrender.com/rs/'},stunServer:'stun:stun.cloudflare.com:3478'});
+// Use the ERV-owned relay on this same Render service, not the unstable public proxy.
+say('Preparing ERV connection relay…');
+const relayCheck=await fetch('/proxy-health',{cache:'no-store'});
+if(!relayCheck.ok)throw new Error('ERV connection relay is unavailable. Refresh the panel and try again.');
+const API=abcHaxballAPI(window,{proxy:{WebSocketUrl:location.protocol==='https:'?'wss://'+location.host+'/':'ws://'+location.host+'/',HttpUrl:location.origin+'/rs/'},stunServer:'stun:stun.cloudflare.com:3478'});
 let authTimer;
 let generated;
 try{
@@ -618,7 +647,7 @@ res.json({ok:true});
 });
 app.post("/api/join",(_req,res)=>res.status(410).json({ok:false,error:"La conexión se inicia desde el navegador. Abrí el panel y tocá Join room."}));
 app.post("/api/stop",(_req,res)=>{client={...client,status:"disconnected",roomConnected:false,role:"disconnected",error:null};res.json({ok:true})});
-app.listen(PORT,"0.0.0.0",()=>{
-  console.log("ERV Bot browser client listening on "+PORT);
+server.listen(PORT,"0.0.0.0",()=>{
+  console.log("ERV Bot browser client and HaxBall relay listening on "+PORT);
   initDatabase().catch(error=>{dbReady=false;console.error("ERV database init failed:",error.message)});
 });
