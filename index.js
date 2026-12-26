@@ -481,6 +481,16 @@ roomId=parseId($('room').value.trim());
 const name=$('name').value.trim()||'ERV',avatar=$('avatar').value.trim()||'17';
 joinBtn.disabled=true;say('Generating HaxBall identity…');
 report({status:'connecting',roomConfigured:true,roomId,botName:name,avatar,ticks:0,role:'generating_identity',error:null,roomConnected:false});
+// The public node-haxball proxy sleeps when idle. Wake it before asking HaxBall's
+// master server for the room, otherwise the client can remain at state 0.
+say('Waking HaxBall connection service…');
+const wakeController=new AbortController();
+const wakeTimer=setTimeout(()=>wakeController.abort(),70000);
+try{
+ await fetch('https://node-haxball.onrender.com/status',{method:'GET',mode:'no-cors',cache:'no-store',signal:wakeController.signal});
+}catch(wakeError){
+ throw new Error('HaxBall connection service did not respond. The public proxy may be offline or waking up. Try again shortly.');
+}finally{clearTimeout(wakeTimer)}
 const API=abcHaxballAPI(window,{proxy:{WebSocketUrl:'wss://node-haxball.onrender.com/',HttpUrl:'https://node-haxball.onrender.com/rs/'},stunServer:'stun:stun.cloudflare.com:3478'});
 let authTimer;
 let generated;
@@ -497,9 +507,11 @@ const playerGeo={lat:40,lon:40,flag:String(countrySelect.value||'AR').trim().sli
 pending=API.Room.join({id:roomId,password:$('password').value||undefined,authObj},{
 storage:{player_name:name,avatar,geo:playerGeo},
 onConnInfo:(state,extraInfo)=>{
- const detail=extraInfo?String(extraInfo):'';
- report({connection:typeof state==='string'?state:JSON.stringify(state)});
- say('Connecting to room… '+String(state)+(detail?' · '+detail:''));
+ const stateNames={[-1]:'Trying reverse connection',0:'Connecting to HaxBall master',1:'Connecting to room host',2:'Waiting for room state',3:'Connection active',4:'Connection failed'};
+ const stateLabel=stateNames[state]||String(state);
+ const detail=extraInfo?(typeof extraInfo==='object'?(extraInfo.message||extraInfo.code||JSON.stringify(extraInfo)):String(extraInfo)):'';
+ report({connection:stateLabel,connectionCode:state});
+ say(state===3?'Connection active. Finishing room setup…':stateLabel+(detail?' · '+detail:''));
 },
 onOpen:r=>{
  if(joinWatchdog){clearTimeout(joinWatchdog);joinWatchdog=null}
