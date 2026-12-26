@@ -328,19 +328,24 @@ function readFieldBounds(r){
    add(resolve(segment?.v0));add(resolve(segment?.v1));
    add(resolve(segment?.p0));add(resolve(segment?.p1));
   }
-  let goalHalf=0;
+  let goalHalf=0,goalLineX=0;
   for(const goal of Array.isArray(stadium.goals)?stadium.goals:[]){
    const a=resolve(goal?.p0??goal?.v0??goal?.[0]);
    const b=resolve(goal?.p1??goal?.v1??goal?.[1]);
-   if(a&&b)goalHalf=Math.max(goalHalf,Math.abs(a.y),Math.abs(b.y));
+   if(a&&b){
+    goalHalf=Math.max(goalHalf,Math.abs(a.y),Math.abs(b.y));
+    // A HaxBall goal is the vertical goal-mouth segment. Its x coordinate
+    // marks the playable end line; net vertices behind it are NOT field.
+    goalLineX=Math.max(goalLineX,Math.abs((a.x+b.x)/2));
+   }
    add(a);add(b);
   }
   // Include geometry discs only as a fallback; goal/net discs can extend
   // beyond the playable field and must not define its touchline.
   if(!pts.length)for(const disc of Array.isArray(stadium.discs)?stadium.discs:[])add(disc?.pos||disc);
-  let halfX=pts.length?Math.max(...pts.map(p=>Math.abs(p.x))):0;
+  let halfX=goalLineX>=150?goalLineX:(pts.length?Math.max(...pts.map(p=>Math.abs(p.x))):0);
   let halfY=pts.length?Math.max(...pts.map(p=>Math.abs(p.y))):0;
-  halfX=Math.max(halfX,Number(stadium.width)||0);
+  if(goalLineX<150)halfX=Math.max(halfX,Number(stadium.width)||0);
   halfY=Math.max(halfY,Number(stadium.height)||0);
   if(halfX>=150&&halfY>=75){
    return{halfX:Math.min(halfX,1400),halfY:Math.min(halfY,700),
