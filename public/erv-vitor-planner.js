@@ -141,7 +141,7 @@
   const previous=input.previousDirection||{x:0,y:0};
   const action=plan({me:mine,ball:ballState,opps}, {goalX:goalX-8,fieldY:fieldY-12,postY:postY-6},previous);
   if(!action)return null;
-  return{dirX:action.dirX*attack,dirY:action.dirY,kick:action.kick,score:action.score,shot:action.shot};
+  return{dirX:action.dirX*attack,dirY:action.dirY,kick:action.kick,score:action.score,shot:action.shot,examined:action.examined||0};
  }
  root.ERVVitorPlanner={decide,license:"MIT",source:"vitorkloy/haxball-bot"};
 })(typeof window!=="undefined"?window:globalThis);
