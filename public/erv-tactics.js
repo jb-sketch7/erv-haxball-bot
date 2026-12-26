@@ -405,10 +405,23 @@
         const teammateSpace = own.filter(p => p.id !== selfId).reduce((m, p) =>
           Math.min(m, dist(predictPlayer(p, 0.28), spot)), 240);
         const forward = (spot.x - ballSoon.x) * attack;
-        const score = Math.min(opponentSpace, 180) * 0.8
-          + Math.min(teammateSpace, 220) * 1.05
-          + Math.min(forward, 125) * 0.22
-          - (teammateSpace < 72 ? (72 - teammateSpace) * 2.1 : 0);
+        const carrierLane = laneSafety(ballSoon, spot, 0.30, opponents, ballAt);
+        const forwardLane = (spot.x - ballSoon.x) * attack;
+        const goalDistance = dist(spot, theirGoal);
+        const otherMates = own.filter(p => p.id !== selfId);
+        const triangleBonus = otherMates.some(p => {
+          const q = predictPlayer(p,0.30);
+          return dist(q,spot)>82 && dist(q,ballSoon)>48 && dist(q,spot)<245;
+        }) ? 42 : 0;
+        const farPostRun = forwardLane>75 && Math.abs(spot.y)<activeBounds.goalHalf+82
+          && goalDistance<285 ? 54 : 0;
+        const score = Math.min(opponentSpace, 180) * 0.92
+          + Math.min(teammateSpace, 220) * 1.12
+          + Math.min(forward, 145) * 0.30
+          + triangleBonus + farPostRun
+          + Math.min(carrierLane.minimum,105)*0.24
+          - (carrierLane.blocked ? 42 : 0)
+          - (teammateSpace < 76 ? (76 - teammateSpace) * 2.4 : 0);
         candidates.push({ spot, score });
       }
       candidates.sort((a,b) => b.score-a.score);
@@ -945,7 +958,7 @@
         x: ball.x - aim.x * 31,
         y: ball.y - aim.y * 31
       };
-      if (playerBallDistance < 48 && alignment > 0.18) {
+      if (playerBallDistance < 34 && alignment > 0.72) {
         // Do not blindly kick the ball into a defender while trying to dribble.
         // High-value shots/passes are already scored separately; ordinary
         // carries require a genuinely open lane and a little separation.
@@ -954,8 +967,8 @@
         const nearestPressure = closestDistance(opponents, ball, 0.12);
         const deliberateKick = role === "shooting" || role === "passing"
           || role === "bank-passing" || role === "danger-pass";
-        if (deliberateKick || (!kickLane.blocked && kickLane.minimum > 38
-          && nearestPressure > 42)) {
+        // Carrying is not a pass: avoid kicking the ball away during a turn.
+        if (deliberateKick && !kickLane.blocked && kickLane.minimum > 24) {
           kick = true;
           target = { x: ball.x + aim.x * 95, y: ball.y + aim.y * 95 };
         } else {
@@ -979,7 +992,7 @@
     } else if (teammateHasBall) {
       target = chooseSupportSpot(rank);
       role = "support-run";
-      reason = "moverse a un espacio adelantado sin tapar al compañero con la pelota";
+      reason = "desmarque coordinado: abrir triángulo de pase, ofrecer apoyo diagonal y atacar segundo palo si queda libre";
       planCount = 7;
     } else if (theyHaveBall || opponentFirst) {
       if (own.length === 1) {
