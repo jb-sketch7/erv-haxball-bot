@@ -11,7 +11,15 @@
     {pattern:"protect_goal_side",description:"Stay between the opponent and the own goal before attempting a challenge.",confidence:"provisional"},
     {pattern:"press_cover_balance",description:"Let the closest defender pressure while teammates protect central space.",confidence:"provisional"},
     {pattern:"carry_into_space",description:"Carry or dribble into open space instead of directly into pressure.",confidence:"provisional"},
-    {pattern:"choose_safe_release",description:"When trapped in the own half, release toward a safe lane or teammate.",confidence:"provisional"}
+    {pattern:"choose_safe_release",description:"When trapped in the own half, release toward a safe lane or teammate.",confidence:"provisional"},
+    {pattern:"third_player_run",description:"A third teammate attacks the next open lane while the carrier and receiver occupy defenders.",confidence:"provisional"},
+    {pattern:"overload_then_switch",description:"Attract pressure on one side, then switch toward a teammate in the opposite channel.",confidence:"provisional"},
+    {pattern:"overlap_outside",description:"A support player runs outside the carrier to create a second passing lane.",confidence:"provisional"},
+    {pattern:"cutback_option",description:"A trailing teammate arrives centrally for a cutback instead of crowding the goal mouth.",confidence:"provisional"},
+    {pattern:"far_post_arrival",description:"A free runner attacks the far post as the ball advances down the opposite channel.",confidence:"provisional"},
+    {pattern:"give_and_go_shape",description:"After a forward pass, the passer moves into a new lane for a possible return pass.",confidence:"provisional"},
+    {pattern:"staggered_support",description:"Keep support players at different depths so the carrier has short and long options.",confidence:"provisional"},
+    {pattern:"switch_after_pressure",description:"Avoid forcing a crowded central pass; recycle or switch to the open side.",confidence:"provisional"}
   ];
   function create(emit){
     const memory=load();
@@ -45,6 +53,23 @@
         tags.push("spread_when_team_is_compact");
       if(owner&&owner.team===team&&ahead.length>0&&nearestFoe>95)
         tags.push("advance_with_forward_options");
+      if(owner&&owner.team===team&&mates.length>=2){
+        const upper=mates.filter(p=>p.pos.y<ball.y-35).length;
+        const lower=mates.filter(p=>p.pos.y>ball.y+35).length;
+        if(upper>=1&&lower>=1)tags.push("third_player_run");
+        if(width>150&&nearestFoe<115)tags.push("overload_then_switch");
+        if(ahead.length>=2)tags.push("staggered_support");
+        if(mates.some(p=>(p.pos.x-ball.x)*attack>65&&Math.abs(p.pos.y-ball.y)>65))
+          tags.push("overlap_outside");
+        if(mates.some(p=>(p.pos.x-ball.x)*attack< -30&&Math.abs(p.pos.y)<95))
+          tags.push("cutback_option");
+        if(mates.some(p=>(p.pos.x-ball.x)*attack>90&&Math.abs(p.pos.y-ball.y)>75))
+          tags.push("far_post_arrival");
+      }
+      if(owner&&owner.team===team&&nearestFoe<92&&width>135)
+        tags.push("switch_after_pressure");
+      if(owner&&owner.team===team&&ahead.length>0&&behind.length>0)
+        tags.push("give_and_go_shape");
       if(owner&&owner.team!==team&&nearestFoeToMe<145)
         tags.push("press_near_ball_carrier");
       if(owner&&owner.team!==team&&nearestFoeToMe>=145)
