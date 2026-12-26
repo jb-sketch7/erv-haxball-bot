@@ -16,6 +16,9 @@
     y: clamp(Number(v && v.y) || 0, -650, 650)
   });
 
+  // Keep each bot's support lane stable across ticks. ETA estimates fluctuate
+  // around collisions; without slot memory teammates swap lanes and bunch up.
+  const supportSlotMemory = new Map();
   const PLAYER_ACCEL = 0.1;
   const PLAYER_DAMPING = 0.96;
   const PLAYER_MAX_SPEED = PLAYER_ACCEL * PLAYER_DAMPING / (1 - PLAYER_DAMPING);
@@ -251,7 +254,39 @@
     const selfHasBall = oursHaveBall && owner.id === selfId;
     const opponentFirst = !owner && opponentEta.length > 0
       && (!ownEta.length || opponentEta[0].eta + 0.035 < ownEta[0].eta);
-    const rank = Math.max(0, ownEta.findIndex(x => x.player.id === selfId));
+    const rawRank = Math.max(0, ownEta.findIndex(x => String(x.player.id) === String(selfId)));
+    const slotKey = String(team) + ":" + String(selfId);
+    const slotNow = Date.now();
+    const slotState = supportSlotMemory.get(slotKey);
+    let rank = rawRank;
+    if (slotState) {
+      if (rawRank === slotState.rank) {
+        slotState.pendingRank = null;
+        slotState.pendingAt = 0;
+      } else if (rawRank === 0) {
+        // The nearest bot must react immediately and take the pressing role.
+        slotState.rank = 0;
+        slotState.pendingRank = null;
+        slotState.pendingAt = 0;
+      } else {
+        if (slotState.pendingRank !== rawRank) {
+          slotState.pendingRank = rawRank;
+          slotState.pendingAt = slotNow;
+        } else if (slotNow - slotState.pendingAt >= 420) {
+          slotState.rank = rawRank;
+          slotState.pendingRank = null;
+          slotState.pendingAt = 0;
+        }
+      }
+      rank = slotState.rank;
+    }
+    supportSlotMemory.set(slotKey, slotState || {
+      rank, pendingRank: null, pendingAt: 0
+    });
+    if (supportSlotMemory.size > 48) {
+      const first = supportSlotMemory.keys().next().value;
+      supportSlotMemory.delete(first);
+    }
     const ownGoalDepth = (ballSoon.x - ourGoal.x) * attack;
     const lastDefender = own.slice().sort((a, b) =>
       dist(a.future || a.pos, ourGoal) - dist(b.future || b.pos, ourGoal)
@@ -390,14 +425,17 @@
 
     function chooseSupportSpot(supportRank) {
       const slots = [
-        { forward: 92, lateral: -0.82 },
-        { forward: 28, lateral: 0.92 },
-        { forward: -72, lateral: -0.95 },
-        { forward: -118, lateral: 0.95 }
+        { forward: 132, lateral: -0.76 },
+        { forward: 24, lateral: 0.94 },
+        { forward: -88, lateral: -0.98 },
+        { forward: -142, lateral: 0.98 }
       ];
       const slot = slots[Math.min(Math.max(0, supportRank - 1), slots.length - 1)];
+      const lateralSide = ballSoon.y > activeBounds.halfY * 0.34 ? -1
+        : (ballSoon.y < -activeBounds.halfY * 0.34 ? 1 : Math.sign(slot.lateral));
       const baseX = ballSoon.x + attack * slot.forward;
-      const baseY = ballSoon.y + slot.lateral * Math.min(105, activeBounds.halfY * 0.58);
+      const baseY = ballSoon.y + lateralSide * Math.abs(slot.lateral)
+        * Math.min(112, activeBounds.halfY * 0.62);
       const candidates = [];
       for (const dx of [-34, 0, 34]) for (const dy of [-30, 0, 30]) {
         const spot = { x: boundX(baseX + attack * dx, 24), y: boundY(baseY + dy, 22) };
@@ -420,8 +458,9 @@
           + Math.min(forward, 145) * 0.30
           + triangleBonus + farPostRun
           + Math.min(carrierLane.minimum,105)*0.24
-          - (carrierLane.blocked ? 42 : 0)
-          - (teammateSpace < 76 ? (76 - teammateSpace) * 2.4 : 0);
+          - (carrierLane.blocked ? 52 : 0)
+          - (teammateSpace < 92 ? (92 - teammateSpace) * 3.1 : 0)
+          + (opponentSpace > 105 && forward > 35 ? 24 : 0);
         candidates.push({ spot, score });
       }
       candidates.sort((a,b) => b.score-a.score);
