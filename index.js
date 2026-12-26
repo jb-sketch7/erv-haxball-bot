@@ -174,10 +174,10 @@ fetch('/erv-policy.json',{cache:'no-store'}).then(response=>{
  document.getElementById('analysis').textContent='Neural model unavailable: '+error.message+'. ERV will continue using its fallback tactics.';
  console.warn('ERV policy load:',error);
 });
-const learned={passes:0,completedPasses:0,dribbles:0,turnovers:0,observations:0};
+const learned={passes:0,completedPasses:0,dribbles:0,turnovers:0,observations:0};let remotePatternCount=0;
 const previousPlayers=new Map();let previousBall=null,lastPossessor=null,lastDribbleAt=0,lastRemoteLoad=0;
-function updateLearningStats(){const rate=learned.passes?Math.round(learned.completedPasses/learned.passes*100):0;document.getElementById('samples').textContent=learned.observations+' observations · '+learned.passes+' passes ('+rate+'% completed) · '+learned.dribbles+' dribbles · '+learned.turnovers+' turnovers · '+uploadedCount+' events in Neon · '+(patternMemory?patternMemory.count():0)+' tactical pattern observations'}
-async function loadRemoteKnowledge(){try{const r=await fetch('/api/training/knowledge');if(!r.ok)return;const d=await r.json(),v=d.stats||{};learned.observations=Number(v.observations)||0;learned.passes=Number(v.passes)||0;learned.completedPasses=Number(v.completedPasses)||0;learned.dribbles=Number(v.dribbles)||0;learned.turnovers=Number(v.turnovers)||0;uploadedCount=Number(d.total)||0;lastRemoteLoad=Date.now();updateLearningStats();document.getElementById('analysis').textContent='Match history loaded from Neon. Automatic recording will start when you join a room.'}catch(e){console.warn('Could not load remote match history',e)}}
+function updateLearningStats(){const rate=learned.passes?Math.round(learned.completedPasses/learned.passes*100):0;document.getElementById('samples').textContent=learned.observations+' observations · '+learned.passes+' passes ('+rate+'% completed) · '+learned.dribbles+' dribbles · '+learned.turnovers+' turnovers · '+uploadedCount+' events in Neon · '+(patternMemory?patternMemory.count():0)+' live patterns · '+remotePatternCount+' pattern types in Neon'}
+async function loadRemoteKnowledge(){try{const r=await fetch('/api/training/knowledge');if(!r.ok)return;const d=await r.json(),v=d.stats||{};learned.observations=Number(v.observations)||0;learned.passes=Number(v.passes)||0;learned.completedPasses=Number(v.completedPasses)||0;learned.dribbles=Number(v.dribbles)||0;learned.turnovers=Number(v.turnovers)||0;uploadedCount=Number(d.total)||0;const pr=await fetch('/api/training/patterns');if(pr.ok){const pd=await pr.json();remotePatternCount=Number(pd.totalSamples)||0;}lastRemoteLoad=Date.now();updateLearningStats();document.getElementById('analysis').textContent='Match history and reusable tactical patterns loaded from Neon. Automatic recording will start when you join a room.'}catch(e){console.warn('Could not load remote match history',e)}}
 loadRemoteKnowledge();
 const DATA_KEY='erv_training_examples_v1';
 const trainingQueue=[];
@@ -585,6 +585,27 @@ app.get("/api/training/knowledge",async(_req,res)=>{
     const q=await pool.query(`SELECT COUNT(*) FILTER (WHERE event_type='observation')::int AS observations, COUNT(*) FILTER (WHERE event_type='learn_pass')::int AS passes, COUNT(*) FILTER (WHERE event_type='learn_pass' AND payload->>'completed'='true')::int AS "completedPasses", COUNT(*) FILTER (WHERE event_type='learn_dribble')::int AS dribbles, COUNT(*) FILTER (WHERE event_type='learn_turnover')::int AS turnovers, COUNT(*)::int AS total FROM public.erv_training_events`);
     res.json({ok:true,stats:q.rows[0],total:q.rows[0].total});
   }catch(error){console.error("Training knowledge error:",error.message);res.status(500).json({ok:false,error:"database_error"})}
+});
+
+app.get("/api/training/patterns",async(_req,res)=>{
+  if(!dbReady)return res.status(503).json({ok:false,database:"unavailable"});
+  try{
+    const q=await pool.query(`
+      SELECT payload->>'pattern' AS pattern,
+             MAX(payload->>'description') AS description,
+             MAX(payload->>'source') AS source,
+             COUNT(*)::int AS samples,
+             MAX(created_at) AS last_seen
+      FROM public.erv_training_events
+      WHERE event_type IN ('learn_pattern','video_pattern_seed')
+        AND payload->>'pattern' IS NOT NULL
+      GROUP BY payload->>'pattern'
+      ORDER BY samples DESC, pattern ASC
+      LIMIT 40
+    `);
+    const total=q.rows.reduce((n,row)=>n+Number(row.samples||0),0);
+    res.json({ok:true,totalSamples:total,patterns:q.rows});
+  }catch(error){console.error("Training patterns error:",error.message);res.status(500).json({ok:false,error:"database_error"})}
 });
 
 app.get("/api/training/stats",async(_req,res)=>{
