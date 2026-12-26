@@ -354,6 +354,24 @@ function readFieldBounds(r){
  }
  return{halfX:420,halfY:187,goalHalf:43};
 }
+function readBallPhysics(r){
+ const getters=[()=>r?.getStadium?.(),()=>r?.getCurrentStadium?.(),()=>r?.stadium,()=>r?.state?.stadium,()=>r?.state?.gameState?.stadium];
+ for(const get of getters){
+  try{
+   const stadium=get();
+   if(!stadium||typeof stadium!=='object')continue;
+   const playerPhysics=stadium.playerPhysics||{};
+   const ballPhysics=stadium.ballPhysics||stadium.discs?.[0]||{};
+   const kickStrength=Number(playerPhysics.kickStrength);
+   const damping=Number(ballPhysics.damping);
+   return{
+    kickStrength:Number.isFinite(kickStrength)&&kickStrength>0?Math.max(0.5,Math.min(12,kickStrength)):5,
+    damping:Number.isFinite(damping)&&damping>0.9&&damping<1?damping:0.99
+   };
+  }catch(_){}
+ }
+ return{kickStrength:5,damping:0.99};
+}
 function runGoalCelebration(r,team,mine,players,now){
  if(!goalCelebration)return false;
  if(now>=goalCelebration.until||team!==goalCelebration.team){
@@ -403,6 +421,7 @@ function think(r){
   })).filter(p=>p.pos);
   const decision=window.ERVTactics.decide({
    team,selfId:r.currentPlayerId,mine,ball,fieldBounds:readFieldBounds(r),ballVelocity:ballV,
+   ballPhysics:readBallPhysics(r),
    mineVelocity:velocities.get(r.currentPlayerId)||{x:0,y:0},
    players:tacticalPlayers,goalX:420,ballPredictions:ballForecast,passRequests:[...passRequests.values()].filter(q=>q.until>Date.now())
   });
