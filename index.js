@@ -35,8 +35,8 @@ const PORT = Number(process.env.PORT || 10000);
 let client = { status:"idle", roomConnected:false, roomConfigured:false, roomId:null, botName:"ERV", avatar:"17", ticks:0, role:"disconnected", connection:null, error:null };
 
 const panel = `<!doctype html>
-<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ERV Bot · Panel</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ERV HAXBALL AI · Control Panel</title>
 <style>
 :root{color-scheme:light;--ink:#18221d;--muted:#68736c;--line:#d9dfd9;--paper:#f1f3ef;--surface:#fff;--green:#245c3b;--green-soft:#e9f0e9;--danger:#8d3b32}
 *{box-sizing:border-box}
@@ -69,15 +69,15 @@ button:disabled{opacity:.55;cursor:wait}
 main>.hint{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
 @media(max-width:600px){body{padding:16px 10px}main{padding:22px 18px 20px}.brand{margin-bottom:20px}form{grid-template-columns:1fr}.row{grid-template-columns:1fr 1fr}h1{font-size:22px}}
 </style></head><body><main>
-<div class="brand"><div class="logo">E</div><div><h1>ERV Bot</h1><div class="sub">Conexión HaxBall desde tu navegador</div></div></div>
+<div class="brand"><div class="logo">E</div><div><h1>ERV HAXBALL AI</h1><div class="sub">HaxBall connection from your browser</div></div></div>
 <form id="form">
-<label for="room">Enlace de la sala HaxBall</label><input id="room" type="url" placeholder="https://www.haxball.com/play?c=..." required>
-<label for="password">Contraseña (si tiene)</label><input id="password" type="password" autocomplete="off">
-<div class="row"><div><label for="name">Nombre</label><input id="name" maxlength="24" value="ERV" required></div><div><label for="avatar">Avatar</label><input id="avatar" maxlength="4" value="17" required></div></div>
-<button id="join" type="submit">Entrar a la sala</button><button id="stop" type="button">Desconectar</button>
+<label for="room">HaxBall room link</label><input id="room" type="url" placeholder="https://www.haxball.com/play?c=..." required>
+<label for="password">Password (if required)</label><input id="password" type="password" autocomplete="off">
+<div class="row"><div><label for="name">Bot name</label><input id="name" maxlength="24" value="ERV" required></div><div><label for="avatar">Avatar</label><input id="avatar" maxlength="4" value="17" required></div></div>
+<button id="join" type="submit">Join room</button><button id="stop" type="button">Disconnect</button>
 </form>
-<div class="status" id="status">Listo. Usá únicamente salas propias, privadas o con permiso del anfitrión.</div>
-<section class="training" id="trainingCenter"><h2>Modelo neuronal y experiencias</h2><label for="mode">Modo de ERV</label><select id="mode"><option value="learn" selected>Jugar y registrar partidas</option><option value="play">Jugar sin registrar</option></select><div class="metrics" id="samples">Cargando conocimientos...</div><div class="metrics" id="analysis">ERV usará sus conocimientos guardados para decidir.</div><div class="hint">ERV usa el planificador táctico para decidir movimiento, defensa, pases y tiros. El modelo PPO entrenado queda en evaluación y no controla la partida hasta superar pruebas reales. Neon conserva el historial; no entrena pesos por sí solo.</div></section><section class="training"><h2>País de ERV</h2><label for="countrySelect">País seleccionado</label><select id="countrySelect"></select><div class="country-current" id="countryCurrent">🇦🇷 Argentina</div><div class="country-note" id="countryNote">La bandera se envía a HaxBall como código de país de dos letras. Si ERV ya está conectado, desconectalo y volvé a entrar para aplicar el cambio.</div></section><section class="training"><h2>Chat de HaxBall</h2><label for="chatMessage">Mensaje para enviar en la sala</label><input id="chatMessage" maxlength="200" placeholder="Escribí lo que querés que diga ERV..." autocomplete="off"><button id="sendChat" type="button">Enviar al chat</button><div class="hint" id="chatStatus">Conectá ERV a una sala para poder enviar mensajes.</div></section><div class="hint">ERV ahora conecta desde este navegador. Mantené esta pestaña abierta mientras juega. Si la cerrás, el bot se desconecta.</div>
+<div class="status" id="status">Ready. Use only your own rooms, private rooms, or rooms where you have the host’s permission.</div>
+<section class="training" id="trainingCenter"><h2>Neural model and match data</h2><label for="mode">ERV mode</label><select id="mode"><option value="learn" selected>Learn while playing</option><option value="play">Play without recording</option></select><div class="metrics" id="samples">Loading knowledge...</div><div class="metrics" id="analysis">ERV will use its saved knowledge to make decisions.</div><div class="hint">ERV uses its tactical planner for movement, defending, passing, and shooting. The PPO model is still being evaluated and will not control live matches until it passes real-world tests. Neon stores match history; it does not train model weights by itself.</div></section><section class="training"><h2>ERV country</h2><label for="countrySelect">Selected country</label><select id="countrySelect"></select><div class="country-current" id="countryCurrent">🇦🇷 Argentina</div><div class="country-note" id="countryNote">The flag is sent to HaxBall as a two-letter country code. If ERV is already connected, disconnect and rejoin to apply the change.</div></section><section class="training"><h2>HaxBall chat</h2><label for="chatMessage">Message to send in the room</label><input id="chatMessage" maxlength="200" placeholder="Enter the message you want ERV to send..." autocomplete="off"><button id="sendChat" type="button">Send to chat</button><div class="hint" id="chatStatus">Connect ERV to a room before sending messages.</div></section><div class="hint">ERV connects from this browser. Keep this tab open while it is playing. Closing the tab disconnects the bot.</div>
 </main>
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/json5.min.js"></script>
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/pako-jszip.min.js"></script>
@@ -97,7 +97,7 @@ function initCountrySelector(){
  for(const [code,name] of COUNTRIES){
   const option=document.createElement("option");
   option.value=code;
-  option.textContent=flagFor(code)+" "+name;
+  option.textContent=flagFor(code)+" "+(new Intl.DisplayNames(["en"],{type:"region"}).of(code)||name);
   fragment.appendChild(option);
  }
  countrySelect.appendChild(fragment);
@@ -105,7 +105,7 @@ function initCountrySelector(){
  countrySelect.value=COUNTRIES.some(([code])=>code===savedCountry)?savedCountry:"AR";
  function renderCountry(){
   const code=countrySelect.value;
-  const name=COUNTRIES.find(item=>item[0]===code)?.[1]||"Argentina";
+  const name=new Intl.DisplayNames(["en"],{type:"region"}).of(code)||"Argentina";
   countryCurrent.textContent=flagFor(code)+" "+name;
   localStorage.setItem("erv_country_v1",code);
  }
@@ -162,21 +162,21 @@ fetch('/erv-policy.json',{cache:'no-store'}).then(response=>{
  return response.json();
 }).then(policy=>{
  if(![16,42].includes(policy.obs_dim)||(policy.obs_dim===42&&policy.obs_type!=='shared-nearest')||!policy.trunk0||!policy.trunk2||!policy.head_x||!policy.head_y||!policy.head_k)
-  throw new Error('La política no coincide con las observaciones compatibles de ERV.');
+  throw new Error('The policy does not match ERV’s supported observation formats.');
  neuralPolicy=policy;neuralPolicyStatus='ready';
  document.getElementById('analysis').textContent=policy.obs_dim===42
-  ?'Modelo neuronal de equipo cargado: '+(policy.name||'ERV')+'. Lee hasta 3 compañeros y 3 rivales; sirve de 1v1 a 4v4.'
-  :'Modelo neuronal 1v1 cargado mientras se entrena el modelo compartido.';
+  ?'Team neural model loaded: '+(policy.name||'ERV')+'. Reads up to 3 teammates and 3 opponents; supports 1v1 through 4v4.'
+  :'The 1v1 neural model is loaded while the shared model is being trained.';
  updateLearningStats();
 }).catch(error=>{
  neuralPolicyStatus='unavailable';
- document.getElementById('analysis').textContent='Modelo neuronal no disponible: '+error.message+'. ERV seguirá con las tácticas de seguridad.';
+ document.getElementById('analysis').textContent='Neural model unavailable: '+error.message+'. ERV will continue using its fallback tactics.';
  console.warn('ERV policy load:',error);
 });
 const learned={passes:0,completedPasses:0,dribbles:0,turnovers:0,observations:0};
 const previousPlayers=new Map();let previousBall=null,lastPossessor=null,lastDribbleAt=0,lastRemoteLoad=0;
-function updateLearningStats(){const rate=learned.passes?Math.round(learned.completedPasses/learned.passes*100):0;document.getElementById('samples').textContent=learned.observations+' observaciones · '+learned.passes+' pases ('+rate+'% completados) · '+learned.dribbles+' regates · '+learned.turnovers+' pérdidas · '+uploadedCount+' eventos en Neon'}
-async function loadRemoteKnowledge(){try{const r=await fetch('/api/training/knowledge');if(!r.ok)return;const d=await r.json(),v=d.stats||{};learned.observations=Number(v.observations)||0;learned.passes=Number(v.passes)||0;learned.completedPasses=Number(v.completedPasses)||0;learned.dribbles=Number(v.dribbles)||0;learned.turnovers=Number(v.turnovers)||0;uploadedCount=Number(d.total)||0;lastRemoteLoad=Date.now();updateLearningStats();document.getElementById('analysis').textContent='Historial recuperado de Neon. El registro automático se activará al entrar a una sala.'}catch(e){console.warn('No se pudo cargar el aprendizaje remoto',e)}}
+function updateLearningStats(){const rate=learned.passes?Math.round(learned.completedPasses/learned.passes*100):0;document.getElementById('samples').textContent=learned.observations+' observations · '+learned.passes+' passes ('+rate+'% completed) · '+learned.dribbles+' dribbles · '+learned.turnovers+' turnovers · '+uploadedCount+' events in Neon'}
+async function loadRemoteKnowledge(){try{const r=await fetch('/api/training/knowledge');if(!r.ok)return;const d=await r.json(),v=d.stats||{};learned.observations=Number(v.observations)||0;learned.passes=Number(v.passes)||0;learned.completedPasses=Number(v.completedPasses)||0;learned.dribbles=Number(v.dribbles)||0;learned.turnovers=Number(v.turnovers)||0;uploadedCount=Number(d.total)||0;lastRemoteLoad=Date.now();updateLearningStats();document.getElementById('analysis').textContent='Match history loaded from Neon. Automatic recording will start when you join a room.'}catch(e){console.warn('Could not load remote match history',e)}}
 loadRemoteKnowledge();
 const DATA_KEY='erv_training_examples_v1';
 const trainingQueue=[];
@@ -189,13 +189,13 @@ async function flushTraining(){
     const response=await fetch('/api/training/batch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:browserSessionId,events:batch})});
     if(!response.ok)throw new Error('HTTP '+response.status);
     const result=await response.json();uploadedCount+=result.saved||0;
-    document.getElementById('analysis').textContent='Historial sincronizado en Neon: '+uploadedCount+' eventos guardados en la nube.';
+    document.getElementById('analysis').textContent='Match history synced to Neon: '+uploadedCount+' events saved to the cloud.';
   }catch(error){trainingQueue.unshift(...batch);if(trainingQueue.length>1000)trainingQueue.length=1000;console.warn('ERV cloud training:',error)}
 }
 setInterval(flushTraining,15000);
 function loadExamples(){try{return JSON.parse(localStorage.getItem(DATA_KEY)||'[]')}catch(_){return []}}
 let examples=loadExamples();
-function saveExample(item){examples.push(item);trainingQueue.push(item);if(examples.length>12000)examples=examples.slice(-12000);if(trainingQueue.length>1000)trainingQueue.shift();try{localStorage.setItem(DATA_KEY,JSON.stringify(examples))}catch(_){say('Almacenamiento lleno; exportá los datos.')}document.getElementById('samples').textContent=examples.length+' situaciones guardadas · '+uploadedCount+' en la nube'}
+function saveExample(item){examples.push(item);trainingQueue.push(item);if(examples.length>12000)examples=examples.slice(-12000);if(trainingQueue.length>1000)trainingQueue.shift();try{localStorage.setItem(DATA_KEY,JSON.stringify(examples))}catch(_){say('Storage is full; export your data.')}document.getElementById('samples').textContent=examples.length+' situaciones guardadas · '+uploadedCount+' en la nube'}
 function observe(r,ball,players,velocities){const now=Date.now();if(now-lastSample<900||!ball)return;lastSample=now;const ps=players.filter(p=>p&&p.disc).map(p=>({id:p.id,team:teamId(p),pos:point(p.disc,false),velocity:velocities.get(p.id)||{x:0,y:0}})).filter(p=>p.pos);if(!ps.length)return;saveExample({t:now,kind:'observation',ball,ballVelocity:velocities.get('ball')||{x:0,y:0},players:ps});learned.observations++;if(ticks%90===0){updateLearningStats();document.getElementById('analysis').textContent='Registrando '+ps.length+' jugadores: posiciones, desplazamientos y trayectorias.'}}
 document.getElementById('samples').textContent=examples.length+' situaciones guardadas';
 document.getElementById('analysis').textContent='Modelo neuronal preentrenado: se carga al abrir el panel. El registro de partidas comienza al entrar a una sala.';document.getElementById('mode').addEventListener('change',e=>{mode=e.target.value;document.getElementById('analysis').textContent=mode==='learn'?'Registro activo: ERV juega y guarda situaciones para análisis posterior.':'Registro pausado: ERV juega sin guardar nuevas situaciones.';if(joined)joined.setKeyState(0);});
@@ -447,7 +447,7 @@ function think(r){
    }
   }else if(mode==='learn'&&!decision.owner&&now-lastDribbleAt>1800){lastPossessor=null}
   if(ticks%90===0){
-   document.getElementById('analysis').textContent='Plan '+role+' · '+(decision.reason||'evaluación de cancha')+' · '+(decision.plannedAlternatives||0)+' alternativas · predicción '+(ballForecast.length?'física real':'estimada')+' · mirada: '+Math.round(decision.prediction?.lookPoint?.x||0)+','+Math.round(decision.prediction?.lookPoint?.y||0)+' · +0,24s: '+Math.round(decision.prediction?.ballIn025?.x||0)+','+Math.round(decision.prediction?.ballIn025?.y||0)+' · llegada propia/rival: '+(decision.prediction?.bestOwnArrival??'—')+'/'+(decision.prediction?.bestOpponentArrival??'—')+' s · '+decision.teamSize+' aliados / '+decision.opponentCount+' rivales.';
+   document.getElementById('analysis').textContent='Plan '+role+' · '+(decision.reason||'evaluación de cancha')+' · '+(decision.plannedAlternatives||0)+' alternatives · prediction '+(ballForecast.length?'physics-based':'estimated')+' · look-ahead: '+Math.round(decision.prediction?.lookPoint?.x||0)+','+Math.round(decision.prediction?.lookPoint?.y||0)+' · +0.24s: '+Math.round(decision.prediction?.ballIn025?.x||0)+','+Math.round(decision.prediction?.ballIn025?.y||0)+' · own/opponent arrival: '+(decision.prediction?.bestOwnArrival??'—')+'/'+(decision.prediction?.bestOpponentArrival??'—')+' s · '+decision.teamSize+' teammates / '+decision.opponentCount+' opponents.';
    updateLearningStats();
   }
   return;
@@ -468,7 +468,7 @@ function think(r){
  if(mineDist<42){if(goalDist<205){kick=true;target=goal;role='shooting'}else if(pass&&pass.score>passThreshold&&(pressureAtBall<105||pass.pressure>85)){kick=true;target=pass.future;role='passing'}else{const danger=nearestOpponent?{x:futureMine.x-nearestOpponent.future.x,y:futureMine.y-nearestOpponent.future.y}:{x:0,y:0},evade=direction(danger.x,danger.y);target={x:predictedBall.x+attack*155,y:Math.max(-175,Math.min(175,predictedBall.y+evade.y*100+(Math.abs(danger.y)<35?(predictedBall.y>0?-70:70):0)))};role='dribbling'}}
  for(const mate of mates){if(dist(target,mate.future)<42&&!kick)target={x:target.x,y:Math.max(-180,Math.min(180,target.y+(target.y>=0?-58:58)))}}
  const move=direction(target.x-mine.x,target.y-mine.y),doKick=kick&&now-lastKick>360;if(doKick)lastKick=now;
- if(mode==='learn'&&ticks%120===0){document.getElementById('analysis').textContent='Aprendiendo jugando: predice trayectorias, evalúa espacios y registra pases, regates y pérdidas. Última decisión: '+role+'.';updateLearningStats()}
+ if(mode==='learn'&&ticks%120===0){document.getElementById('analysis').textContent='Learning while playing: predicting trajectories, evaluating space, and recording passes, dribbles, and turnovers. Last decision: '+role+'.';updateLearningStats()}
  r.setKeyState(keys(move.x,move.y,doKick));
 }
 function distToSegment(p,a,b){const dx=b.x-a.x,dy=b.y-a.y,l2=dx*dx+dy*dy;if(!l2)return dist(p,a);const t=Math.max(0,Math.min(1,((p.x-a.x)*dx+(p.y-a.y)*dy)/l2));return dist(p,{x:a.x+t*dx,y:a.y+t*dy})}
@@ -476,10 +476,10 @@ function distToSegment(p,a,b){const dx=b.x-a.x,dy=b.y-a.y,l2=dx*dx+dy*dy;if(!l2)
 form.addEventListener('submit',async e=>{
 e.preventDefault();if(active||pending)return;
 try{
-if(typeof abcHaxballAPI!=='function')throw new Error('No se cargó la biblioteca HaxBall. Recargá la página.');
+if(typeof abcHaxballAPI!=='function')throw new Error('HaxBall library failed to load. Refresh the page.');
 roomId=parseId($('room').value.trim());
 const name=$('name').value.trim()||'ERV',avatar=$('avatar').value.trim()||'17';
-joinBtn.disabled=true;say('Generando identidad y conectando desde el navegador…');
+joinBtn.disabled=true;say('Generating identity and connecting from the browser…');
 report({status:'connecting',roomConfigured:true,roomId,botName:name,avatar,ticks:0,role:'connecting',error:null,roomConnected:false});
 const API=abcHaxballAPI(window,{proxy:{WebSocketUrl:'wss://node-haxball.onrender.com/',HttpUrl:'https://node-haxball.onrender.com/rs/'},stunServer:'stun:stun.cloudflare.com:3478'});
 const generated=await API.Utils.generateAuth();
@@ -492,7 +492,7 @@ storage:{player_name:name,avatar,geo:playerGeo},
 onConnInfo:info=>{report({connection:typeof info==='string'?info:JSON.stringify(info)})},
 onOpen:r=>{
 joined=r;pending=null;active=true;joinBtn.disabled=false;
-say(mode==='learn'?'Conectado. Registro de partida activo; ERV observa y guarda experiencias.':'Conectado. Registro pausado.');
+say(mode==='learn'?'Connected. Match recording is active; ERV is observing and saving match data.':'Connected. Match recording is paused.');
 r.onPlayerChat=(playerId,message)=>registerPassRequest(playerId,message);
 r.onPlayerInputChange=(playerId,inputValue)=>registerKickPassRequest(r,playerId,inputValue);
 r.onPlayerBallKick=player=>{
@@ -528,20 +528,20 @@ report({status:'connected',roomConnected:true,roomConfigured:true,roomId,botName
 },
 onClose:reason=>{
 const code=reason?.code??reason?.a1??null;
-const msg=code===8?'Código 8: falló la conexión WebRTC con el anfitrión (NAT/firewall o proxy).':code===5?'Contraseña incorrecta.':'Conexión cerrada'+(code!=null?' (código '+code+')':'')+'.';
-joined=null;pending=null;active=false;joinBtn.disabled=false;say('Desconectado · '+msg);
+const msg=code===8?'Code 8: WebRTC connection to the host failed (NAT/firewall or proxy issue).':code===5?'Incorrect password.':'Connection closed'+(code!=null?' (código '+code+')':'')+'.';
+joined=null;pending=null;active=false;joinBtn.disabled=false;say('Disconnected · '+msg);
 report({status:'disconnected',roomConnected:false,roomConfigured:true,roomId,botName:name,avatar,ticks,role:'disconnected',error:msg});
 }
 });
 }catch(err){pending=null;active=false;joinBtn.disabled=false;const msg=err?.message||String(err);say('Error: '+msg);report({status:'error',roomConnected:false,roomConfigured:Boolean(roomId),roomId,error:msg,role:'error'})}
 });
-function sendChatMessage(){const field=$('chatMessage'),message=field.value.trim();if(!message){$('chatStatus').textContent='Escribí un mensaje primero.';return}if(!active||!joined){$('chatStatus').textContent='ERV no está conectado a una sala.';return}try{joined.sendChat(message);$('chatStatus').textContent='Mensaje enviado: '+message;field.value=''}catch(error){$('chatStatus').textContent='No se pudo enviar: '+(error?.message||String(error))}}$('sendChat').addEventListener('click',sendChatMessage);$('chatMessage').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();sendChatMessage()}});
-$('stop').addEventListener('click',()=>{try{pending?.cancel?.();joined?.setKeyState?.(0);joined?.leave?.()}catch(_){}pending=null;joined=null;active=false;joinBtn.disabled=false;say('ERV desconectado.');report({status:'disconnected',roomConnected:false,roomConfigured:Boolean(roomId),roomId,error:null,role:'disconnected'})});
+function sendChatMessage(){const field=$('chatMessage'),message=field.value.trim();if(!message){$('chatStatus').textContent='Enter a message first.';return}if(!active||!joined){$('chatStatus').textContent='ERV is not connected to a room.';return}try{joined.sendChat(message);$('chatStatus').textContent='Message sent: '+message;field.value=''}catch(error){$('chatStatus').textContent='Could not send: '+(error?.message||String(error))}}$('sendChat').addEventListener('click',sendChatMessage);$('chatMessage').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();sendChatMessage()}});
+$('stop').addEventListener('click',()=>{try{pending?.cancel?.();joined?.setKeyState?.(0);joined?.leave?.()}catch(_){}pending=null;joined=null;active=false;joinBtn.disabled=false;say('ERV disconnected.');report({status:'disconnected',roomConnected:false,roomConfigured:Boolean(roomId),roomId,error:null,role:'disconnected'})});
 window.addEventListener('beforeunload',()=>{try{pending?.cancel?.();joined?.leave?.()}catch(_){}});
 </script></body></html>`;
 
 app.get("/bot",(_req,res)=>res.type("html").send(panel));
-app.get("/",(_req,res)=>res.type("html").send(`<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ERV HAXBALL AI</title><style>*{box-sizing:border-box}body{margin:0;padding:22px;background:#0b1020;color:#edf2ff;font-family:Inter,system-ui,Arial}.wrap{max-width:1100px;margin:auto}.head{padding:8px 4px 20px}h1{margin:0;font-size:26px;letter-spacing:-.5px}.sub{color:#68736c;font-size:14px;margin-top:7px}.notice{margin-top:15px;padding:13px 15px;background:#f5f6f3;border:1px solid #d9dfd9;border-left:3px solid #8d6a35;color:#59635c;font-size:13px;line-height:1.55}.notice strong{color:#303b33}.bots{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:18px}.slot{min-width:0;border:1px solid #293653;border-radius:16px;overflow:hidden;background:#131b30}.slot h2{font-size:16px;margin:0;padding:14px 16px;border-bottom:1px solid #293653}.slot iframe{display:block;width:100%;height:1050px;border:0;background:#0b1020}@media(max-width:600px){body{padding:12px}.slot iframe{height:1050px}}</style></head><body><div class="wrap"><header class="head"><h1>ERV HAXBALL AI</h1><div class="sub">Herramienta experimental para salas privadas y pruebas controladas.</div><div class="notice"><strong>Importante:</strong> No uses ERV en partidas ranked ni en salas públicas sin autorización. El uso de bots puede incumplir las reglas de HaxBall o del anfitrión y provocar expulsiones o baneos. Utilizalo únicamente en salas privadas, de prueba o donde tengas permiso.</div></header><div class="bots"><section class="slot"><h2>Bot 1</h2><iframe title="Configuración del bot 1" src="/bot?slot=1"></iframe></section><section class="slot"><h2>Bot 2</h2><iframe title="Configuración del bot 2" src="/bot?slot=2"></iframe></section><section class="slot"><h2>Bot 3</h2><iframe title="Configuración del bot 3" src="/bot?slot=3"></iframe></section></div></div></body></html>`));
+app.get("/",(_req,res)=>res.type("html").send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ERV HAXBALL AI</title><style>*{box-sizing:border-box}body{margin:0;padding:22px;background:#0b1020;color:#edf2ff;font-family:Inter,system-ui,Arial}.wrap{max-width:1100px;margin:auto}.head{padding:8px 4px 20px}h1{margin:0;font-size:26px;letter-spacing:-.5px}.sub{color:#68736c;font-size:14px;margin-top:7px}.notice{margin-top:15px;padding:13px 15px;background:#f5f6f3;border:1px solid #d9dfd9;border-left:3px solid #8d6a35;color:#59635c;font-size:13px;line-height:1.55}.notice strong{color:#303b33}.bots{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:18px}.slot{min-width:0;border:1px solid #293653;border-radius:16px;overflow:hidden;background:#131b30}.slot h2{font-size:16px;margin:0;padding:14px 16px;border-bottom:1px solid #293653}.slot iframe{display:block;width:100%;height:1050px;border:0;background:#0b1020}@media(max-width:600px){body{padding:12px}.slot iframe{height:1050px}}</style></head><body><div class="wrap"><header class="head"><h1>ERV HAXBALL AI</h1><div class="sub">Experimental tool for private rooms and controlled testing.</div><div class="notice"><strong>Important:</strong> Do not use ERV in ranked matches or public rooms without authorization. Using bots may violate HaxBall or host rules and may result in removal or bans. Use it only in private rooms, test rooms, or rooms where you have permission.</div></header><div class="bots"><section class="slot"><h2>Bot 1</h2><iframe title="Bot 1 settings" src="/bot?slot=1"></iframe></section><section class="slot"><h2>Bot 2</h2><iframe title="Bot 2 settings" src="/bot?slot=2"></iframe></section><section class="slot"><h2>Bot 3</h2><iframe title="Bot 3 settings" src="/bot?slot=3"></iframe></section></div></div></body></html>`));
 app.get("/health",(_req,res)=>res.json({ok:true,bot:"ERV Bot",database:dbReady?"connected":(pool?"starting":"not_configured"),...client}));
 app.get("/api/training/knowledge",async(_req,res)=>{
   if(!dbReady)return res.status(503).json({ok:false,database:"unavailable"});
@@ -583,7 +583,7 @@ const allowed=["status","roomConnected","roomConfigured","roomId","botName","ava
 for(const key of allowed){if(Object.prototype.hasOwnProperty.call(req.body||{},key))client[key]=req.body[key]}
 res.json({ok:true});
 });
-app.post("/api/join",(_req,res)=>res.status(410).json({ok:false,error:"La conexión se inicia desde el navegador. Abrí el panel y tocá Entrar a la sala."}));
+app.post("/api/join",(_req,res)=>res.status(410).json({ok:false,error:"La conexión se inicia desde el navegador. Abrí el panel y tocá Join room."}));
 app.post("/api/stop",(_req,res)=>{client={...client,status:"disconnected",roomConnected:false,role:"disconnected",error:null};res.json({ok:true})});
 app.listen(PORT,"0.0.0.0",()=>{
   console.log("ERV Bot browser client listening on "+PORT);
