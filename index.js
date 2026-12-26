@@ -209,6 +209,16 @@ function teamId(p){return typeof p?.team==='number'?p.team:(p?.team?.id??0)}
 function point(d,includeExtrapolated=true){if(!d)return null;const sources=includeExtrapolated?[d.ext,d]:[d];for(const q of sources){const p=q?.pos||q;if(!p)continue;const x=Array.isArray(p)?Number(p[0]):Number(p.x),y=Array.isArray(p)?Number(p[1]):Number(p.y);if(Number.isFinite(x)&&Number.isFinite(y))return{x,y}}return null}
 function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
 function direction(dx,dy){const l=Math.hypot(dx,dy);if(l<8)return{x:0,y:0};dx/=l;dy/=l;return{x:dx>.25?1:dx<-.25?-1:0,y:dy>.25?1:dy<-.25?-1:0}}
+function steerDirection(target,mine,velocity){
+ const dx=target.x-mine.x,dy=target.y-mine.y,vx=velocity?.x||0,vy=velocity?.y||0;
+ const axis=(delta,speed)=>{
+  if(Math.abs(delta)<9)return 0;
+  const stopping=Math.abs(speed)/4.8+9;
+  if(delta*speed>0&&Math.abs(delta)<stopping)return speed>0?-1:1;
+  return delta>0?1:-1;
+ };
+ return{x:axis(dx,vx),y:axis(dy,vy)};
+}
 function keys(x,y,k){return(x<0?4:0)|(x>0?8:0)|(y<0?1:0)|(y>0?2:0)|(k?16:0)}
 
 // Use node-haxball's official extrapolator when available. It writes predicted
@@ -400,8 +410,7 @@ function think(r){
   // (passes, support, pressing and defensive duties) remain with ERV Tactics.
   let directAction=null;
   const ownsBall=decision.owner&&String(decision.owner.id)===String(r.currentPlayerId);
-  const plannerEligible=ownsBall&&['dribbling','feinting'].includes(decision.role)
-    &&dist(mine,ball)<52&&window.ERVVitorPlanner;
+  const plannerEligible=false; // Temporarily disabled: approximate planner touches were destabilizing ball control.
   if(plannerEligible){
    try{
     if(!window.__ervVitorCachedAt||now-window.__ervVitorCachedAt>=70){
@@ -426,7 +435,7 @@ function think(r){
   neuralLastAction={dx:0,dy:0,kick:false,valid:false};
   const move=directAction
     ?{x:directAction.dirX,y:directAction.dirY}
-    :direction(decision.target.x-mine.x,decision.target.y-mine.y);
+    :steerDirection(decision.target,mine,velocities.get(r.currentPlayerId)||{x:0,y:0});
   const kickIntent=directAction?directAction.kick:decision.kick;
   const doKick=Boolean(kickIntent&&now-lastKick>120);
   if(doKick)lastKick=now;
