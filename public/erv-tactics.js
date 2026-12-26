@@ -753,7 +753,7 @@
       } else if (shootNow) {
         aimPoint = bestShot.point;
         role = "shooting";
-        reason = "oportunidad de remate detectada: "+bestShot.successProbability+"% estimado, línea "+Math.round(bestShot.lane);
+        reason = "oportunidad de remate detectada: "+bestShot.successProbability+"% estimado, línea "+(Number.isFinite(bestShot.lane)?Math.round(bestShot.lane):"libre");
         prediction.shotSuccessProbability = bestShot.successProbability;
       } else if (passIsClearlyBetter) {
         aimPoint = bestPass.point;
@@ -1081,7 +1081,7 @@
       } else if (shouldPress) {
         // One designated non-keeper attacks the future ball lane; remaining players protect space.
         const bestIntercept = chooseInterceptPoint(own[0],
-          [0.04,0.08,0.12,0.18,0.24,0.32,0.42,0.55,0.70,0.84]);
+          [0.04,0.08,0.12,0.18,0.24,0.32,0.42,0.55,0.70,0.84,1.05,1.25,1.5,1.8]);
         target = bestIntercept ? bestIntercept.point : ballNow;
         role = "pressing";
         reason = "interceptar el mejor punto alcanzable de varias trayectorias y recalcularlo en cada tick";
@@ -1150,7 +1150,7 @@
     } else {
       if (rank === 0) {
         const bestIntercept = chooseInterceptPoint(own[0],
-          [0.03,0.06,0.10,0.14,0.18,0.24,0.32,0.42,0.55,0.70,0.84]);
+          [0.03,0.06,0.10,0.14,0.18,0.24,0.32,0.42,0.55,0.70,0.84,1.05,1.25,1.5,1.8]);
         target = bestIntercept ? bestIntercept.point : ballNow;
         role = "intercepting";
         reason = "leer varios puntos de llegada y corregir la intercepción según la trayectoria real";
