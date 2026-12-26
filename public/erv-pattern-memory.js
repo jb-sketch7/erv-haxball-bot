@@ -19,7 +19,20 @@
     {pattern:"far_post_arrival",description:"A free runner attacks the far post as the ball advances down the opposite channel.",confidence:"provisional"},
     {pattern:"give_and_go_shape",description:"After a forward pass, the passer moves into a new lane for a possible return pass.",confidence:"provisional"},
     {pattern:"staggered_support",description:"Keep support players at different depths so the carrier has short and long options.",confidence:"provisional"},
-    {pattern:"switch_after_pressure",description:"Avoid forcing a crowded central pass; recycle or switch to the open side.",confidence:"provisional"}
+    {pattern:"switch_after_pressure",description:"Avoid forcing a crowded central pass; recycle or switch to the open side.",confidence:"provisional"},
+    {pattern:"one_touch_release",description:"When pressure arrives quickly, move the ball on early instead of taking extra touches.",confidence:"provisional"},
+    {pattern:"third_man_combination",description:"Use a third teammate as the next receiver after the first pass draws a defender.",confidence:"provisional"},
+    {pattern:"decoy_run",description:"One player pulls a marker away to open a lane for another teammate.",confidence:"provisional"},
+    {pattern:"weak_side_switch",description:"Move the ball away from a crowded side toward the unoccupied channel.",confidence:"provisional"},
+    {pattern:"wall_rebound_run",description:"Anticipate a wall rebound and arrive at the landing point rather than chasing the first contact.",confidence:"provisional"},
+    {pattern:"near_post_run",description:"A runner attacks the near-post lane while another teammate stays available centrally.",confidence:"provisional"},
+    {pattern:"rebound_follow_up",description:"A second attacker follows the shot for a possible rebound while preserving spacing.",confidence:"provisional"},
+    {pattern:"counterpress_after_loss",description:"The closest player pressures immediately after a turnover while teammates close nearby passing lanes.",confidence:"provisional"},
+    {pattern:"cover_shadow_lane",description:"Approach the carrier while screening the most dangerous forward passing lane.",confidence:"provisional"},
+    {pattern:"keeper_draw_then_release",description:"Draw the goalkeeper or last defender toward the carrier, then release to the free teammate.",confidence:"provisional"},
+    {pattern:"staggered_counter_attack",description:"Advance in separate lanes and depths instead of sending every teammate toward the ball.",confidence:"provisional"},
+    {pattern:"pass_then_reposition",description:"After releasing the ball, move into a fresh passing lane instead of standing still.",confidence:"provisional"},
+    {pattern:"protect_central_corridor",description:"Keep one teammate screening the central route while another contests the ball.",confidence:"provisional"}
   ];
   function create(emit){
     const memory=load();
@@ -70,7 +83,21 @@
         tags.push("switch_after_pressure");
       if(owner&&owner.team===team&&ahead.length>0&&behind.length>0)
         tags.push("give_and_go_shape");
+      if(owner&&owner.team===team&&nearestFoe<82&&ahead.length>0)
+        tags.push("one_touch_release");
+      if(owner&&owner.team===team&&mates.length>=2&&ahead.length>=1&&behind.length>=1)
+        tags.push("third_man_combination");
+      if(owner&&owner.team===team&&mates.length>=2&&width>170&&nearestFoe<125)
+        tags.push("weak_side_switch");
+      if(owner&&owner.team===team&&mates.some(p=>Math.abs(p.pos.y-ball.y)>90))
+        tags.push("decoy_run");
+      if(owner&&owner.team===team&&mates.some(p=>(p.pos.x-ball.x)*attack>35&&dist(p.pos,ball)>95))
+        tags.push("pass_then_reposition");
+      if(owner&&owner.team===team&&dist(ball,{x:attack*410,y:0})<290&&mates.some(p=>Math.abs(p.pos.y)<85))
+        tags.push("keeper_draw_then_release");
       if(owner&&owner.team!==team&&nearestFoeToMe<145)
+        tags.push("counterpress_after_loss");
+      if(owner&&owner.team!==team&&nearestFoeToMe>=145)
         tags.push("press_near_ball_carrier");
       if(owner&&owner.team!==team&&nearestFoeToMe>=145)
         tags.push("recover_goal_side_before_pressing");
