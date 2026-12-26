@@ -210,14 +210,12 @@ function point(d,includeExtrapolated=true){if(!d)return null;const sources=inclu
 function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
 function direction(dx,dy){const l=Math.hypot(dx,dy);if(l<8)return{x:0,y:0};dx/=l;dy/=l;return{x:dx>.25?1:dx<-.25?-1:0,y:dy>.25?1:dy<-.25?-1:0}}
 function steerDirection(target,mine,velocity){
- const dx=target.x-mine.x,dy=target.y-mine.y,vx=velocity?.x||0,vy=velocity?.y||0;
- const axis=(delta,speed)=>{
-  if(Math.abs(delta)<4)return 0;
-  const stopping=Math.abs(speed)/4.8+4;
-  if(delta*speed>0&&Math.abs(delta)<stopping)return speed>0?-1:1;
-  return delta>0?1:-1;
- };
- return{x:axis(dx,vx),y:axis(dy,vy)};
+ // Reflex steering: tactical decisions are refreshed every HaxBall tick.
+ // Do not brake/reverse just before reaching a moving target; that caused
+ // visible hesitation and back-and-forth corrections around the ball.
+ const dx=target.x-mine.x,dy=target.y-mine.y;
+ const axis=delta=>Math.abs(delta)<2?0:(delta>0?1:-1);
+ return{x:axis(dx),y:axis(dy)};
 }
 function keys(x,y,k){return(x<0?4:0)|(x>0?8:0)|(y<0?1:0)|(y>0?2:0)|(k?16:0)}
 
