@@ -184,20 +184,26 @@
     return { minimum, blocked };
   }
 
-  // Estimate ball travel time using the HaxBall kick acceleration and speed
-  // caps (per-tick units). The former distance/560 shortcut predicted passes
-  // several times too early, so receivers and defenders were evaluated at
-  // the wrong moment.
-  function estimateKickFlight(distance, velocity) {
-    let remaining = Math.max(0, distance - 18);
-    let speed = clamp(Math.hypot(velocity.x, velocity.y) / TICKS_PER_SECOND, 0, 1.75);
+  // Estimate the shot/pass flight from the active stadium's kick strength
+  // and ball damping. HaxBall exposes kickStrength on playerPhysics and
+  // damping on ballPhysics; the ball loses speed every physics tick.
+  function estimateKickFlight(distance, velocity, aimDirection, physics) {
+    const aim = unit(aimDirection.x, aimDirection.y);
+    const kickStrength = clamp(Number(physics && physics.kickStrength) || 5, 0.5, 12);
+    const damping = clamp(Number(physics && physics.damping) || 0.99, 0.92, 0.9999);
+    const initial = safeVelocity(velocity);
+    let speed = Math.max(0.15,
+      dot({x:initial.x/TICKS_PER_SECOND + aim.x*kickStrength,
+           y:initial.y/TICKS_PER_SECOND + aim.y*kickStrength}, aim));
+    let remaining = Math.max(0, distance - 20);
     let ticks = 0;
-    while (remaining > 0 && ticks < 300) {
-      speed = Math.min(1.75, speed + 0.07);
-      remaining -= Math.max(0.35, speed);
+    while (remaining > 0 && ticks < 360 && speed > 0.04) {
+      remaining -= speed;
+      speed *= damping;
       ticks++;
     }
-    return clamp((ticks + 2) / TICKS_PER_SECOND, 0.08, 5);
+    if (remaining > 0) return 6;
+    return clamp((ticks + 1) / TICKS_PER_SECOND, 0.08, 6);
   }
 
   function decide(input) {
@@ -207,6 +213,8 @@
     const mine = input.mine;
     const ball = input.ball;
     const ballVelocity = safeVelocity(input.ballVelocity);
+    const ballPhysics = input.ballPhysics && typeof input.ballPhysics === "object"
+      ? input.ballPhysics : {kickStrength:5,damping:0.99};
     const players = Array.isArray(input.players) ? input.players : [];
     const requests = Array.isArray(input.passRequests) ? input.passRequests : [];
     const requestMap = new Map();
@@ -488,7 +496,7 @@
       function addCandidate(mate, kind, receivePoint, aimPoint = receivePoint, bankWall = null) {
         const length = dist(ball, aimPoint);
         if (length < 38 || length > 430) return;
-        const flight = estimateKickFlight(length, ballVelocity);
+        const flight = estimateKickFlight(length, ballVelocity, unit(aimPoint.x-ball.x, aimPoint.y-ball.y), ballPhysics);
         const lane = laneSafety(ball, aimPoint, flight, opponents, ballAt, bankWall);
         const open = closestDistance(opponents, receivePoint, flight);
         const receiverAtArrival = predictPlayer(mate, flight);
@@ -551,7 +559,7 @@
 
       for (const mate of own) {
         if (String(mate.id) === String(selfId)) continue;
-        const directFlight = estimateKickFlight(dist(ball, mate.pos), ballVelocity);
+        const directFlight = estimateKickFlight(dist(ball, mate.pos), ballVelocity, unit(mate.pos.x-ball.x, mate.pos.y-ball.y), ballPhysics);
         const futurePoint = predictPlayer(mate, directFlight + 0.06);
         const v = safeVelocity(mate.velocity);
         const forwardRun = clamp(v.x * attack, -180, 260);
@@ -616,7 +624,7 @@
           const forward = (point.x-origin.x)*attack;
           const awayFromGoal = dist(point,ourGoal)-dist(origin,ourGoal);
           if (forward < 28 || awayFromGoal < 36) continue;
-          const travel = estimateKickFlight(dist(origin,point), ballVelocity);
+          const travel = estimateKickFlight(dist(origin,point), ballVelocity, unit(point.x-origin.x, point.y-origin.y), ballPhysics);
           const lane = laneSafety(origin,point,travel,blockers,ballAt);
           const room = closestDistance(blockers,point,travel);
           const score = Math.min(lane.minimum,135)*0.92
@@ -643,7 +651,7 @@
         .map(k => k * mouth);
       for (const y of goalYs) {
         const point = { x: theirGoal.x, y };
-        const flight = estimateKickFlight(goalDistance, ballVelocity);
+        const flight = estimateKickFlight(goalDistance, ballVelocity, unit(point.x-ballSoon.x, point.y-ballSoon.y), ballPhysics);
         const safety = laneSafety(ballSoon, point, flight, opponents, ballAt);
         const keeperPos = goalie ? predictPlayer(goalie, flight) : null;
         const keeperGap = keeperPos ? dist(keeperPos, point) : 220;
@@ -963,7 +971,7 @@
           for (const wall of [-wallY,wallY]) {
             const wallPoint={x:boundX(ballSoon.x+attack*Math.min(105,activeBounds.halfX*0.22),60),y:wall};
             const landing={x:boundX(ballSoon.x+attack*Math.min(185,activeBounds.halfX*0.38),35),y:boundY(wall>0?ballSoon.y-62:ballSoon.y+62,25)};
-            const flight=estimateKickFlight(dist(ballSoon,landing),ballVelocity);
+            const flight=estimateKickFlight(dist(ballSoon,landing),ballVelocity,unit(landing.x-ballSoon.x,landing.y-ballSoon.y),ballPhysics);
             const lane=laneSafety(ballSoon,wallPoint,flight*0.72,opponents,ballAt);
             const landingRoom=closestDistance(opponents,landing,flight);
             const score=Math.min(lane.minimum,120)*0.8+Math.min(landingRoom,170)*0.95
@@ -1033,7 +1041,7 @@
         // A kick is only sent for a selected shot/pass/clearance. Every one of
         // those roles must be allowed to execute its chosen action; previously
         // clearances and self-passes were planned but never actually kicked.
-        const kickFlight = estimateKickFlight(dist(ball, aimPoint), ballVelocity);
+        const kickFlight = estimateKickFlight(dist(ball, aimPoint), ballVelocity, unit(aimPoint.x-ball.x, aimPoint.y-ball.y), ballPhysics);
         const kickLane = laneSafety(ball, aimPoint, kickFlight, opponents, ballAt);
         const minimumLane = role === "shooting" ? 16
           : (role === "passing" || role === "bank-passing" || role === "danger-pass") ? 18 : 8;
