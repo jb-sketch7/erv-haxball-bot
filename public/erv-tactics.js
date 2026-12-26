@@ -381,18 +381,37 @@
 
     function passCandidates() {
       const results = [];
-      for (const mate of own) {
-        if (mate.id === selfId) continue;
-        let receive = predictPlayer(mate, 0.34);
-        let flight = clamp(dist(ball, receive) / 540, 0.16, 0.85);
-        receive = predictPlayer(mate, flight + 0.10);
-        flight = clamp(dist(ball, receive) / 540, 0.16, 0.9);
-        const forward = (receive.x - ball.x) * attack;
-        const length = dist(ball, receive);
-        if (length < 45 || length > 345) continue;
+      function addCandidate(mate, kind, receivePoint, aimPoint = receivePoint, bankWall = null) {
+        const length = dist(ball, aimPoint);
+        if (length < 38 || length > 430) return;
+        const flight = clamp(length / 560, 0.13, 1.02);
+        const lane = laneSafety(ball, aimPoint, flight, opponents, ballAt, bankWall);
+        const open = closestDistance(opponents, receivePoint, flight);
+        const receiverAtArrival = predictPlayer(mate, flight);
+        const receiverGap = dist(receiverAtArrival, receivePoint);
+        const receiverEta = estimateArrival(mate, receivePoint);
+        const canReach = receiverEta <= flight + 0.22 || receiverGap <= 42;
+        if (!canReach && receiverGap > 92) return;
 
-        const directLane = laneSafety(ball, receive, flight, opponents, ballAt);
-        const open = closestDistance(opponents, receive, flight);
+        // Heuristic estimate from the predicted lane, defender space, receiver
+        // arrival and travel time. Options below 50% are discarded.
+        const laneFactor = clamp((lane.minimum - 20) / 110, 0, 1);
+        const spaceFactor = clamp((open - 22) / 125, 0, 1);
+        const etaFactor = clamp(1 - Math.max(0, receiverEta - flight) / 0.26, 0, 1);
+        const trackingFactor = clamp(1 - receiverGap / 105, 0, 1);
+        const receiverFactor = etaFactor * 0.58 + trackingFactor * 0.42;
+        const distanceFactor = clamp(1 - Math.max(0, length - 90) / 470, 0.28, 1);
+        const timeFactor = clamp(1 - flight / 1.35, 0.30, 0.96);
+        let successProbability = 0.10 + laneFactor * 0.32
+          + spaceFactor * 0.26 + receiverFactor * 0.20
+          + distanceFactor * 0.08 + timeFactor * 0.04;
+        if (lane.blocked) successProbability -= 0.20;
+        if (open < 30) successProbability -= 0.10;
+        if (!canReach) successProbability -= 0.12;
+        successProbability = Math.round(clamp(successProbability, 0.01, 0.98) * 100);
+        if (successProbability < 50) return;
+
+        const forward = (receivePoint.x - ball.x) * attack;
         const requested = requestMap.has(String(mate.id));
         const alone = open > 78;
         const aheadRun = forward > 58;
@@ -400,43 +419,76 @@
         const receiverVelocity = safeVelocity(mate.velocity);
         const forwardRun = clamp(receiverVelocity.x * attack, -180, 260);
         const lateralRun = Math.abs(receiverVelocity.y);
-        const arrivalSpace = closestDistance(opponents, predictPlayer(mate, flight + 0.18), flight + 0.18);
+        const arrivalPoint = predictPlayer(mate, flight + 0.16);
+        const arrivalSpace = closestDistance(opponents, arrivalPoint, flight + 0.16);
         const runIntoSpace = forwardRun > 28 && arrivalSpace > 72;
-        const requestBonus = requested ? (alone ? 150 : 75) : 0;
-        const forwardBonus = clamp(forward, -70, 210) * 0.42;
+        const requestBonus = requested ? 190 : 0;
+        const forwardBonus = clamp(forward, -90, 240) * 0.42;
         const spaceBonus = Math.min(open, 180) * 0.72;
-        const laneBonus = Math.min(directLane.minimum, 115) * 0.82;
+        const laneBonus = Math.min(lane.minimum, 115) * 0.82;
         const runBonus = clamp(forwardRun, -100, 180) * 0.30
           + (runIntoSpace ? 52 : 0) - Math.min(lateralRun, 180) * 0.08;
         const arrivalBonus = Math.min(arrivalSpace, 190) * 0.24;
-        const distancePenalty = length * 0.12;
-        const blockedPenalty = directLane.blocked ? 58 : 0;
+        const kindBonus = kind === "center-pass" ? 62
+          : kind === "space-pass" ? 24
+          : kind === "future-pass" ? 12 : 0;
         const score = forwardBonus + spaceBonus + laneBonus + runBonus
-          + arrivalBonus + requestBonus - distancePenalty - blockedPenalty
-          + (unmarkedRunner ? 95 : 0);
+          + arrivalBonus + requestBonus + kindBonus
+          + successProbability * 0.55
+          - length * 0.12 - (lane.blocked ? 58 : 0);
         results.push({
-          kind: "pass", receiverId: mate.id, point: receive, forward, length,
-          lane: directLane.minimum, open, requested, alone, unmarkedRunner,
-          score, flight, blocked: directLane.blocked,
-          forwardRun, arrivalSpace, runIntoSpace
+          kind, receiverId: mate.id, point: aimPoint, receivePoint,
+          forward, length, lane: lane.minimum, open, requested, alone,
+          unmarkedRunner, score, flight, blocked: lane.blocked,
+          successProbability, receiverEta, receiverGap,
+          arrivalSpace, runIntoSpace
         });
+      }
 
-        // A bank pass off the upper/lower wall is considered when the direct
-        // lane is blocked or distinctly worse. This is a 2D wall-bounce pass.
-        for (const wall of [-activeBounds.halfY + 11, activeBounds.halfY - 11]) {
-          const mirrored = { x: receive.x, y: 2 * wall - receive.y };
-          const bankFlight = clamp(dist(ball, mirrored) / 540, 0.22, 1.05);
-          const bankLane = laneSafety(ball, mirrored, bankFlight, opponents, ballAt, wall);
-          const bankScore = forwardBonus + spaceBonus * 0.85
-            + Math.min(bankLane.minimum, 115) * 0.78 + requestBonus
-            - dist(ball, mirrored) * 0.14 - (bankLane.blocked ? 48 : 0) - 24;
-          if (!directLane.blocked && directLane.minimum > 34) continue;
-          results.push({
-            kind: "bank-pass", receiverId: mate.id, point: mirrored,
-            receivePoint: receive, forward, length: dist(ball, mirrored),
-            lane: bankLane.minimum, open, requested, alone, unmarkedRunner,
-            score: bankScore, flight: bankFlight, blocked: bankLane.blocked
-          });
+      for (const mate of own) {
+        if (String(mate.id) === String(selfId)) continue;
+        const directFlight = clamp(dist(ball, mate.pos) / 560, 0.13, 0.9);
+        const futurePoint = predictPlayer(mate, directFlight + 0.06);
+        const v = safeVelocity(mate.velocity);
+        const forwardRun = clamp(v.x * attack, -180, 260);
+        const leadX = clamp(24 + Math.max(0, forwardRun) * 0.11, 24, 58);
+        const spacePoint = {
+          x: boundX(futurePoint.x + attack * leadX, 14),
+          y: boundY(futurePoint.y + clamp(v.y * 0.08, -26, 26), 14)
+        };
+
+        // Compare a pass to the current position, a predicted reception point,
+        // and a lead pass into the teammate's running space.
+        addCandidate(mate, "direct-pass", mate.pos);
+        addCandidate(mate, "future-pass", futurePoint);
+        addCandidate(mate, "space-pass", spacePoint);
+
+        // Try a wall bank only when the straight route is congested.
+        const directLane = laneSafety(ball, futurePoint,
+          clamp(dist(ball, futurePoint) / 560, 0.13, 0.9), opponents, ballAt);
+        if (directLane.blocked || directLane.minimum < 38) {
+          for (const wall of [-activeBounds.halfY + 11, activeBounds.halfY - 11]) {
+            const mirrored = { x: futurePoint.x, y: 2 * wall - futurePoint.y };
+            addCandidate(mate, "bank-pass", futurePoint, mirrored, wall);
+          }
+        }
+
+        // Cross from an advanced wide area into a central shooting pocket.
+        // The teammate must be able to reach the target around ball arrival.
+        const progressFromOwnGoal = (ballSoon.x - ourGoal.x) * attack;
+        const inCrossingZone = progressFromOwnGoal > activeBounds.halfX * 1.20
+          && (Math.abs(ballSoon.y) > activeBounds.halfY * 0.22
+            || dist(ballSoon, theirGoal) < 300);
+        if (inCrossingZone) {
+          const crossPoint = {
+            x: boundX(theirGoal.x - attack * 112, 18),
+            y: boundY(clamp(futurePoint.y * 0.24,
+              -Math.min(82, activeBounds.goalHalf + 38),
+              Math.min(82, activeBounds.goalHalf + 38)), 18)
+          };
+          if ((crossPoint.x - ball.x) * attack > 12) {
+            addCandidate(mate, "center-pass", crossPoint);
+          }
         }
       }
       return results.sort((a, b) => b.score - a.score);
@@ -655,12 +707,18 @@
         aimPoint = bestPass.point;
         role = bestPass.kind === "bank-pass" ? "bank-passing" : "passing";
         reason = bestPass.requested
-          ? "compañero pidió la pelota y tiene una opción razonablemente libre"
-          : (freeRunner ? "compañero adelantado y sin marca: pase al espacio" : "pase con mejor valor que avanzar individualmente");
+          ? "compañero pidió la pelota y el pase supera el 50% de éxito estimado"
+          : (bestPass.kind === "center-pass"
+            ? "centro al espacio central donde el compañero puede llegar y rematar"
+            : bestPass.kind === "space-pass"
+              ? "pase adelantado al espacio calculando la carrera del compañero y los defensores"
+              : bestPass.kind === "direct-pass"
+                ? "pase directo al compañero con línea y recepción seguras"
+                : freeRunner ? "compañero adelantado y sin marca: pase al futuro" : "pase con mejor valor que avanzar individualmente");
       } else if (safeAvailablePass && bestPass.score > 48) {
         aimPoint = bestPass.point;
         role = bestPass.kind === "bank-pass" ? "bank-passing" : "passing";
-        reason = "conservar la posesión con una línea de pase útil";
+        reason = "conservar la posesión con una opción que supera el 50% de éxito estimado";
       } else {
         const dribbleOptions = [];
         // Search a wider fan of carries/cuts, then choose the path with the safest exit.
@@ -862,6 +920,8 @@
         prediction.receiver = bestPass && bestPass.receiverId;
         prediction.passType = bestPass && bestPass.kind;
         prediction.passRequested = Boolean(bestPass && bestPass.requested);
+        prediction.passSuccessProbability = bestPass && bestPass.successProbability;
+        prediction.passReceiverEta = bestPass && Number(bestPass.receiverEta.toFixed(2));
       }
       if (role === "shooting") prediction.shotTarget = aimPoint;
     } else if (teammateHasBall) {
