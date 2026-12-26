@@ -758,10 +758,17 @@
       const safeAvailablePass = bestPass && own.length > 1
         && bestPass.lane > 12 && bestPass.open > 26 && !bestPass.blocked
         && bestPass.length > 42 && bestPass.length < 360;
+      // Reward a clean combination pass when the receiver is already moving
+      // into space. The old rule often kept dribbling under pressure because
+      // it treated a nearby opponent as a reason NOT to release the ball.
+      const easyCombination = bestPass && own.length > 1
+        && bestPass.successProbability >= 56 && bestPass.open > 58
+        && bestPass.lane > 24 && !bestPass.blocked
+        && bestPass.length < 260;
       const passIsClearlyBetter = bestPass && (
-        freeRunner || requestedFree || requestedPass || keeperDrawPass ||
-        (safeAvailablePass && bestPass.score > 48
-          && (pressure > 48 || bestPass.forward > 24 || bestPass.open > 82))
+        freeRunner || requestedFree || requestedPass || keeperDrawPass || easyCombination ||
+        (safeAvailablePass && bestPass.score > 42
+          && (pressure < 115 || bestPass.forward > 24 || bestPass.open > 82))
       );
       // A genuinely open net is a high-value, time-sensitive chance.
       // Do not let a low-value sideways pass or another dribble override it.
