@@ -166,8 +166,8 @@ fetch('/erv-policy.json',{cache:'no-store'}).then(response=>{
   throw new Error('The policy does not match ERV’s supported observation formats.');
  neuralPolicy=policy;neuralPolicyStatus='ready';
  document.getElementById('analysis').textContent=policy.obs_dim===42
-  ?'Team neural model loaded: '+(policy.name||'ERV')+'. Reads up to 3 teammates and 3 opponents; supports 1v1 through 4v4.'
-  :'The 1v1 neural model is loaded while the shared model is being trained.';
+  ?'Saved policy file detected: '+(policy.name||'ERV')+'. Live decisions still use the tactical planner; this file is not yet driving match controls.'
+  :'Saved 1v1 policy file detected. Live decisions still use the tactical planner.';
  updateLearningStats();
 }).catch(error=>{
  neuralPolicyStatus='unavailable';
@@ -177,7 +177,7 @@ fetch('/erv-policy.json',{cache:'no-store'}).then(response=>{
 const learned={passes:0,completedPasses:0,dribbles:0,turnovers:0,observations:0};let remotePatternCount=0;
 const previousPlayers=new Map();let previousBall=null,lastPossessor=null,lastDribbleAt=0,lastRemoteLoad=0;
 function updateLearningStats(){const rate=learned.passes?Math.round(learned.completedPasses/learned.passes*100):0;document.getElementById('samples').textContent=learned.observations+' observations · '+learned.passes+' passes ('+rate+'% completed) · '+learned.dribbles+' dribbles · '+learned.turnovers+' turnovers · '+uploadedCount+' events in Neon · '+(patternMemory?patternMemory.count():0)+' live patterns · '+remotePatternCount+' pattern types in Neon'}
-async function loadRemoteKnowledge(){try{const r=await fetch('/api/training/knowledge');if(!r.ok)return;const d=await r.json(),v=d.stats||{};learned.observations=Number(v.observations)||0;learned.passes=Number(v.passes)||0;learned.completedPasses=Number(v.completedPasses)||0;learned.dribbles=Number(v.dribbles)||0;learned.turnovers=Number(v.turnovers)||0;uploadedCount=Number(d.total)||0;const pr=await fetch('/api/training/patterns');if(pr.ok){const pd=await pr.json();remotePatternCount=Number(pd.totalSamples)||0;}lastRemoteLoad=Date.now();updateLearningStats();document.getElementById('analysis').textContent='Match history and reusable tactical patterns loaded from Neon. Automatic recording will start when you join a room.'}catch(e){console.warn('Could not load remote match history',e)}}
+async function loadRemoteKnowledge(){try{const r=await fetch('/api/training/knowledge');if(!r.ok)return;const d=await r.json(),v=d.stats||{};learned.observations=Number(v.observations)||0;learned.passes=Number(v.passes)||0;learned.completedPasses=Number(v.completedPasses)||0;learned.dribbles=Number(v.dribbles)||0;learned.turnovers=Number(v.turnovers)||0;uploadedCount=Number(d.total)||0;const pr=await fetch('/api/training/patterns');if(pr.ok){const pd=await pr.json();remotePatternCount=Number(pd.totalSamples)||0;}lastRemoteLoad=Date.now();updateLearningStats();document.getElementById('analysis').textContent='Existing match history loaded read-only. New match recording and learning are disabled.'}catch(e){console.warn('Could not load remote match history',e)}}
 loadRemoteKnowledge();
 const DATA_KEY='erv_training_examples_v1';
 const trainingQueue=[];
@@ -199,7 +199,7 @@ let examples=loadExamples();
 function saveExample(item){examples.push(item);trainingQueue.push(item);if(examples.length>12000)examples=examples.slice(-12000);if(trainingQueue.length>1000)trainingQueue.shift();try{localStorage.setItem(DATA_KEY,JSON.stringify(examples))}catch(_){say('Storage is full; export your data.')}document.getElementById('samples').textContent=examples.length+' situaciones guardadas · '+uploadedCount+' en la nube'}
 function observe(r,ball,players,velocities){const now=Date.now();if(now-lastSample<900||!ball)return;lastSample=now;const ps=players.filter(p=>p&&p.disc).map(p=>({id:p.id,team:teamId(p),pos:point(p.disc,false),velocity:velocities.get(p.id)||{x:0,y:0}})).filter(p=>p.pos);if(!ps.length)return;saveExample({t:now,kind:'observation',ball,ballVelocity:velocities.get('ball')||{x:0,y:0},players:ps});learned.observations++;if(ticks%90===0){updateLearningStats();document.getElementById('analysis').textContent='Registrando '+ps.length+' jugadores: posiciones, desplazamientos y trayectorias.'}}
 document.getElementById('samples').textContent=examples.length+' situaciones guardadas';
-document.getElementById('analysis').textContent='Modelo neuronal preentrenado: se carga al abrir el panel. El registro de partidas comienza al entrar a una sala.';document.getElementById('mode').value='play';document.getElementById('analysis').textContent='Recording is disabled. ERV plays using its existing tactical code and saved policy.';
+document.getElementById('analysis').textContent='Saved tactical engine ready. Match recording is disabled; existing history is read-only.';document.getElementById('mode').value='play';document.getElementById('analysis').textContent='Recording is disabled. ERV plays using its existing tactical code and saved policy.';
 // El aprendizaje se conserva en Neon; no se requiere exportación manual.
 // El historial persistente no se borra desde el panel público.
 function say(s){statusBox.textContent=s}
