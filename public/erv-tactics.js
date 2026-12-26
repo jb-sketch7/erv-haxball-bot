@@ -201,9 +201,9 @@
     const theirGoal = { x: attack * activeBounds.halfX, y: 0 };
     const ballSamples = Array.isArray(input.ballPredictions) ? input.ballPredictions : [];
     const ballAt = makeBallPredictor(ball, ballVelocity, ballSamples);
-    const ballNow = ballAt(0.08);
-    const ballSoon = ballAt(0.24);
-    const ballLater = ballAt(0.55);
+    const ballNow = ballAt(0.05);
+    const ballSoon = ballAt(0.18);
+    const ballLater = ballAt(0.42);
 
     const own = [{
       id: selfId, team, pos: mine,
@@ -224,7 +224,7 @@
 
     const ownEta = own.map(p => ({
       player: p,
-      eta: Math.min(...[0.08, 0.22, 0.4, 0.62].map(t =>
+      eta: Math.min(...[0.04, 0.14, 0.30, 0.52].map(t =>
         t + estimateArrival(p, ballAt(t))
       ))
     })).sort((a, b) => a.eta - b.eta);
