@@ -1017,8 +1017,8 @@
         // out when the attacker is farther away or the ball is clearly loose.
         const emergencyLooseRecovery = ballLoose && myBallDistance < 48;
         const canWinBall = emergencyLooseRecovery
-          || (attackerGoalDistance > 185 && myBallDistance < 96
-            && (ballLoose || attackerBallGap > 34));
+          || (attackerGoalDistance > 185 && myBallDistance < 42
+            && attackerBallGap > 48);
         const pressureLevel = immediateThreat ? "full"
           : (canWinBall && attackerGoalDistance > 185 ? "high" : "contain");
 
@@ -1105,7 +1105,7 @@
         const carrierMoving = Math.hypot(bodyVelocity.x, bodyVelocity.y) > 18;
         const looseBall = gap > 43 || (gap > 31 && rivalBallSpeed > 95);
         const stealReachable = myDistanceToBall < 92
-          && (looseBall || (gap > 34 && myDistanceToBall + 12 < closestDistance(opponents.filter(p => !carrier || p.id !== carrier.id), ballSoon, 0.08) + 30));
+          && (looseBall || (gap > 48 && myDistanceToBall < 42));
         const goalSide = {
           x: body.x - attack * clamp(dist(body, ourGoal) * 0.20, 28, 72),
           y: body.y * 0.72 + (ballSoon.y - body.y) * 0.18
