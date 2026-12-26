@@ -83,6 +83,7 @@ main>.hint{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/pako-jszip.min.js"></script>
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/src/api.js"></script>
 <script src="/erv-tactics.js"></script>
+<script src="/erv-pattern-memory.js"></script>
 <script src="/erv-vitor-planner.js"></script>
 <script>
 const $=id=>document.getElementById(id);
@@ -360,6 +361,7 @@ function runGoalCelebration(r,team,mine,players,now){
  r.setKeyState(keys(move.x,move.y,kickPulse));
  return true;
 }
+const patternMemory=window.ERVPatternMemory?window.ERVPatternMemory.create(item=>saveExample(item)):null;
 function think(r){
  ticks++;
   const me=r.currentPlayer,team=teamId(me),ball=point(r.getBall?.(),false),players=Array.isArray(r.state?.players)?r.state.players:[],now=Date.now();
@@ -391,6 +393,7 @@ function think(r){
    mineVelocity:velocities.get(r.currentPlayerId)||{x:0,y:0},
    players:tacticalPlayers,goalX:420,ballPredictions:ballForecast,passRequests:[...passRequests.values()].filter(q=>q.until>Date.now())
   });
+  if(patternMemory)patternMemory.observe({team,selfId:r.currentPlayerId,mine,ball,players:tacticalPlayers,decision,now});
   role=decision.role;
   // Vitor Kloy's MIT lookahead planner is used as a second-stage dribble
   // evaluator only while ERV itself controls the ball. Team decisions
