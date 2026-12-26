@@ -114,7 +114,7 @@ function initCountrySelector(){
 }
 initCountrySelector();
 const form=$('form'),statusBox=$('status'),joinBtn=$('join');
-let joined=null,pending=null,active=false,ticks=0,lastKick=0,lastReport=0,role='waiting',roomId=null;
+let joined=null,pending=null,active=false,ticks=0,lastKick=0,lastReport=0,role='waiting',roomId=null,joinWatchdog=null;
 let mode='learn',lastSample=0;
 let lastScoringTouch=null,goalCelebration=null;
 const passRequests=new Map(), requestSignals=new Map(), kickInputStates=new Map(), kickRequestSignals=new Map();
@@ -479,19 +479,31 @@ try{
 if(typeof abcHaxballAPI!=='function')throw new Error('HaxBall library failed to load. Refresh the page.');
 roomId=parseId($('room').value.trim());
 const name=$('name').value.trim()||'ERV',avatar=$('avatar').value.trim()||'17';
-joinBtn.disabled=true;say('Generating identity and connecting from the browser…');
-report({status:'connecting',roomConfigured:true,roomId,botName:name,avatar,ticks:0,role:'connecting',error:null,roomConnected:false});
+joinBtn.disabled=true;say('Generating HaxBall identity…');
+report({status:'connecting',roomConfigured:true,roomId,botName:name,avatar,ticks:0,role:'generating_identity',error:null,roomConnected:false});
 const API=abcHaxballAPI(window,{proxy:{WebSocketUrl:'wss://node-haxball.onrender.com/',HttpUrl:'https://node-haxball.onrender.com/rs/'},stunServer:'stun:stun.cloudflare.com:3478'});
-const generated=await API.Utils.generateAuth();
-const authObj=generated[1];
-let detectedGeo={lat:40,lon:40};
-try{const geo=await API.Utils.getGeo();if(geo)detectedGeo=geo}catch(error){console.warn('ERV geo lookup:',error?.message||error)}
-const playerGeo={lat:Number.isFinite(Number(detectedGeo.lat))?Number(detectedGeo.lat):40,lon:Number.isFinite(Number(detectedGeo.lon))?Number(detectedGeo.lon):40,flag:String(countrySelect.value||'AR').trim().slice(0,2).toLowerCase()};
+let authTimer;
+let generated;
+try{
+ generated=await Promise.race([
+  API.Utils.generateAuth(),
+  new Promise((_,reject)=>{authTimer=setTimeout(()=>reject(new Error('Identity generation timed out after 15 seconds. Check your connection and reload the panel.')),15000)})
+ ]);
+}finally{clearTimeout(authTimer)}
+const authObj=generated?.[1];
+if(!authObj)throw new Error('HaxBall did not return a valid identity.');
+say('Identity ready. Joining the HaxBall room…');
+const playerGeo={lat:40,lon:40,flag:String(countrySelect.value||'AR').trim().slice(0,2).toLowerCase()};
 pending=API.Room.join({id:roomId,password:$('password').value||undefined,authObj},{
 storage:{player_name:name,avatar,geo:playerGeo},
-onConnInfo:info=>{report({connection:typeof info==='string'?info:JSON.stringify(info)})},
+onConnInfo:(state,extraInfo)=>{
+ const detail=extraInfo?String(extraInfo):'';
+ report({connection:typeof state==='string'?state:JSON.stringify(state)});
+ say('Connecting to room… '+String(state)+(detail?' · '+detail:''));
+},
 onOpen:r=>{
-joined=r;pending=null;active=true;joinBtn.disabled=false;
+ if(joinWatchdog){clearTimeout(joinWatchdog);joinWatchdog=null}
+ joined=r;pending=null;active=true;joinBtn.disabled=false;
 say(mode==='learn'?'Connected. Match recording is active; ERV is observing and saving match data.':'Connected. Match recording is paused.');
 r.onPlayerChat=(playerId,message)=>registerPassRequest(playerId,message);
 r.onPlayerInputChange=(playerId,inputValue)=>registerKickPassRequest(r,playerId,inputValue);
@@ -527,13 +539,22 @@ report({status:'connected',roomConnected:true,roomConfigured:true,roomId,botName
 // No enviar mensajes automáticos al chat al conectar.
 },
 onClose:reason=>{
+if(joinWatchdog){clearTimeout(joinWatchdog);joinWatchdog=null}
 const code=reason?.code??reason?.a1??null;
 const msg=code===8?'Code 8: WebRTC connection to the host failed (NAT/firewall or proxy issue).':code===5?'Incorrect password.':'Connection closed'+(code!=null?' (código '+code+')':'')+'.';
 joined=null;pending=null;active=false;joinBtn.disabled=false;say('Disconnected · '+msg);
 report({status:'disconnected',roomConnected:false,roomConfigured:true,roomId,botName:name,avatar,ticks,role:'disconnected',error:msg});
 }
 });
-}catch(err){pending=null;active=false;joinBtn.disabled=false;const msg=err?.message||String(err);say('Error: '+msg);report({status:'error',roomConnected:false,roomConfigured:Boolean(roomId),roomId,error:msg,role:'error'})}
+joinWatchdog=setTimeout(()=>{
+ if(!active&&pending){
+  try{pending.cancel?.()}catch(_){}
+  pending=null;joinWatchdog=null;joinBtn.disabled=false;
+  const msg='Room connection timed out. The HaxBall proxy or room host may be unreachable. Try again, and check that the room link is valid.';
+  say(msg);report({status:'error',roomConnected:false,roomConfigured:true,roomId,botName:name,avatar,ticks,role:'timeout',error:msg});
+ }
+},35000);
+}catch(err){if(joinWatchdog){clearTimeout(joinWatchdog);joinWatchdog=null}pending=null;active=false;joinBtn.disabled=false;const msg=err?.message||String(err);say('Error: '+msg);report({status:'error',roomConnected:false,roomConfigured:Boolean(roomId),roomId,error:msg,role:'error'})}
 });
 function sendChatMessage(){const field=$('chatMessage'),message=field.value.trim();if(!message){$('chatStatus').textContent='Enter a message first.';return}if(!active||!joined){$('chatStatus').textContent='ERV is not connected to a room.';return}try{joined.sendChat(message);$('chatStatus').textContent='Message sent: '+message;field.value=''}catch(error){$('chatStatus').textContent='Could not send: '+(error?.message||String(error))}}$('sendChat').addEventListener('click',sendChatMessage);$('chatMessage').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();sendChatMessage()}});
 $('stop').addEventListener('click',()=>{try{pending?.cancel?.();joined?.setKeyState?.(0);joined?.leave?.()}catch(_){}pending=null;joined=null;active=false;joinBtn.disabled=false;say('ERV disconnected.');report({status:'disconnected',roomConnected:false,roomConfigured:Boolean(roomId),roomId,error:null,role:'disconnected'})});
