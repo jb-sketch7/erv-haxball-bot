@@ -6,9 +6,9 @@
  */
 (function(root){
  'use strict';
- const PHYS={accel:.1,kickAccel:.07,pDamp:.96,bDamp:.99,kickStrength:5,kickReach:4,pInv:.5,bInv:1,bCoef:.25};
+ const PHYS={accel:.1,kickAccel:.07,pDamp:.96,bDamp:.99,kickStrength:.07,kickReach:4,pInv:.5,bInv:1,bCoef:.25};
  const DIRS=[[0,0],[1,0],[1,1],[0,1],[-1,1],[-1,0],[-1,-1],[0,-1],[1,-1]];
- const W={progress:1,glue:2.2,front:6,loose:6,race:1.6,pressure:.55,safeDist:40,wall:1.5,shot:400,keep:8,reverse:12,plyA:5,plyB:9,holdMs:50,lateral:.3};
+ const W={progress:1.18,glue:2.8,front:7.5,loose:5.2,race:2.0,pressure:.72,safeDist:44,wall:2.1,shot:560,keep:5.5,reverse:9,plyA:5,plyB:9,holdMs:50,lateral:.55};
  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
  const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
  const unit=(x,y)=>{const l=Math.hypot(x,y)||1;return{x:x/l,y:y/l}};
@@ -30,10 +30,10 @@
    const ex=b.x-o.x,ey=b.y-o.y,el=Math.hypot(ex,ey)||1;
    o.vx+=(ex/el)*PHYS.accel;o.vy+=(ey/el)*PHYS.accel;
    o.x+=o.vx;o.y+=o.vy;o.vx*=PHYS.pDamp;o.vy*=PHYS.pDamp;
-   capVelocity(o,2.4);
+   capVelocity(o,2.5);
    o.x=clamp(o.x,-g.goalX+o.r,g.goalX-o.r);o.y=clamp(o.y,-g.fieldY+o.r,g.fieldY-o.r);
   }
-  me.x+=me.vx;me.y+=me.vy;me.vx*=PHYS.pDamp;me.vy*=PHYS.pDamp;capVelocity(me,2.4);
+  me.x+=me.vx;me.y+=me.vy;me.vx*=PHYS.pDamp;me.vy*=PHYS.pDamp;capVelocity(me,2.5);
   me.x=clamp(me.x,-g.goalX+me.r,g.goalX-me.r);me.y=clamp(me.y,-g.fieldY+me.r,g.fieldY-me.r);
   b.x+=b.vx;b.y+=b.vy;b.vx*=PHYS.bDamp;b.vy*=PHYS.bDamp;
   if(b.y>g.fieldY-b.r){b.y=g.fieldY-b.r;b.vy=-Math.abs(b.vy)*.5}
@@ -56,8 +56,11 @@
    x+=vx;y+=vy;vx*=PHYS.bDamp;vy*=PHYS.bDamp;
    if(Math.abs(y)>g.fieldY-ball.r){vy=-vy*.5;y=Math.sign(y)*(g.fieldY-ball.r)}
    for(const o of opps){
-    const reach=Math.max(0,2.4*t-30)+o.r+ball.r+4;
-    if(Math.hypot(x-o.x,y-o.y)<reach*.85)return 0;
+    const accelTicks=Math.max(0,t-12);
+    const reach=Math.min(2.5*accelTicks,Math.max(0,2.5*(t-12)))+o.r+ball.r+5;
+    const predictedX=o.x+o.vx*Math.min(t,18);
+    const predictedY=o.y+o.vy*Math.min(t,18);
+    if(Math.hypot(x-predictedX,y-predictedY)<reach*.78)return 0;
    }
    if(x>=g.goalX)return Math.abs(y)<g.postY-4?1-t/400:0;
    if(Math.hypot(vx,vy)<.3)return 0;
@@ -88,9 +91,11 @@
    const control=Math.hypot(s.ball.x-s.me.x,s.ball.y-s.me.y);
    const progress=s.ball.x-root.ball.x;
    const shot=shotValue(s.ball,s.opps,g);
-   return evaluate(s,g,root)+Math.max(0,root.ball.x<g.goalX?g.goalX-goalGap:0)*0.34
-    +progress*0.48-Math.max(0,control-(s.me.r+s.ball.r+5))*2.1
-    +W.shot*shot;
+   const goalThreat=clamp((s.ball.x-(g.goalX-190))/190,0,1);
+   const centrality=1-clamp(Math.abs(s.ball.y)/(g.postY+48),0,1);
+   return evaluate(s,g,root)+Math.max(0,root.ball.x<g.goalX?g.goalX-goalGap:0)*0.42
+    +progress*0.62-Math.max(0,control-(s.me.r+s.ball.r+5))*2.6
+    +W.shot*shot+goalThreat*centrality*22;
   };
   for(const kick of [false,true])for(const [dx,dy] of DIRS){
    const first=clone(root);
