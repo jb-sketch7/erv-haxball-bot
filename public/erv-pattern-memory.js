@@ -5,9 +5,25 @@
   function load(){
     try{return JSON.parse(localStorage.getItem(KEY)||"{}")}catch(_){return{}}
   }
+  const VIDEO_REVIEW_SEEDS=[
+    {pattern:"keep_team_width",description:"Keep useful width instead of clustering around the ball.",confidence:"provisional"},
+    {pattern:"offer_diagonal_support",description:"Create a forward diagonal passing option for the ball carrier.",confidence:"provisional"},
+    {pattern:"protect_goal_side",description:"Stay between the opponent and the own goal before attempting a challenge.",confidence:"provisional"},
+    {pattern:"press_cover_balance",description:"Let the closest defender pressure while teammates protect central space.",confidence:"provisional"},
+    {pattern:"carry_into_space",description:"Carry or dribble into open space instead of directly into pressure.",confidence:"provisional"},
+    {pattern:"choose_safe_release",description:"When trapped in the own half, release toward a safe lane or teammate.",confidence:"provisional"}
+  ];
   function create(emit){
     const memory=load();
     const lastSent=new Map();
+    let videoSeedsSent=false;
+    function seedVideoReview(){
+      if(videoSeedsSent)return;
+      videoSeedsSent=true;
+      for(const seed of VIDEO_REVIEW_SEEDS){
+        if(typeof emit==="function")emit({t:Date.now(),kind:"video_pattern_seed",source:"uploaded-video-visual-review",...seed});
+      }
+    }
     function distance(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
     function observe(c){
       if(!c||!Array.isArray(c.players)||!c.mine||!c.ball||!c.decision)return [];
@@ -75,7 +91,7 @@
         .sort((a,b)=>b.count-a.count);
     }
     function count(){return Object.values(memory).reduce((n,v)=>n+(Number(v.count)||0),0)}
-    return {observe,summary,count};
+    return {observe,summary,count,seedVideoReview};
   }
   root.ERVPatternMemory={create};
 })(typeof window!=="undefined"?window:globalThis);
