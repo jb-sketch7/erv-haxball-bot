@@ -99,15 +99,28 @@ jobs:
           p.write_text(s.replace(marker, addition, 1))
           # Allow curriculum stages to continue from the previous stage's weights.
           s = p.read_text()
-          arg = '    ap.add_argument("--iters", type=int, default=4000)\\n'
-          if arg not in s:
-              raise SystemExit("Could not add curriculum init argument")
-          s = s.replace(arg, arg + '    ap.add_argument("--init", default=None, help="initial policy weights for curriculum transfer")\\n', 1)
-          load_marker = '    model = Policy(obs_dim, n_acts).to(dev)\\n'
-          if load_marker not in s:
-              raise SystemExit("Could not find policy init for curriculum transfer")
-          s = s.replace(load_marker, load_marker + '    if args.init:\\n        model.load_state_dict(torch.load(args.init, map_location=dev, weights_only=True))\\n', 1)
+          import re
+          # Add the curriculum CLI option robustly; upstream may add parser
+          # arguments after --iters, so never depend on an exact adjacent block.
+          if 'ap.add_argument("--init"' not in s:
+              s, count = re.subn(
+                  r'(?m)^(\\s*)ap\\.add_argument\\("--iters"[^\\n]*\\n',
+                  r'\\1ap.add_argument("--init", default=None, help="initial policy weights for curriculum transfer")\\n',
+                  s, count=1,
+              )
+              if count != 1:
+                  raise SystemExit("Could not locate --iters parser argument")
+          load_marker = "    model = Policy(obs_dim, n_acts).to(dev)\\n"
+          if "if args.init:" not in s:
+              if load_marker not in s:
+                  raise SystemExit("Could not find policy init for curriculum transfer")
+              s = s.replace(
+                  load_marker,
+                  load_marker + "    if args.init:\\n        model.load_state_dict(torch.load(args.init, map_location=dev, weights_only=True))\\n",
+                  1,
+              )
           p.write_text(s)
+          print("Curriculum transfer argument and weight loading configured.")
           PY
 
       - name: Train progressive HaxBall curriculum (1v1 to 4v4)
