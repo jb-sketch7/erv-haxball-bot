@@ -93,7 +93,7 @@ initCountrySelector();
 const form=$('form'),statusBox=$('status'),joinBtn=$('join');
 let joined=null,pending=null,active=false,ticks=0,lastKick=0,lastReport=0,role='waiting',roomId=null;
 let mode='learn',lastSample=0;
-const passRequests=new Map(), requestSignals=new Map();
+const passRequests=new Map(), requestSignals=new Map(), kickInputStates=new Map(), kickRequestSignals=new Map();
 function registerPassRequest(id,message){
  const raw=String(message||'').trim().toLowerCase();
  const text=raw.normalize('NFD').replace(/[\u0300-\u036f]/g,'');
@@ -112,6 +112,24 @@ function registerPassRequest(id,message){
  }
  for(const [pid,req] of passRequests)if(req.until<now)passRequests.delete(pid);
  for(const [pid,signal] of requestSignals)if(now-signal.at>12000)requestSignals.delete(pid);
+}
+function registerKickPassRequest(r,id,inputValue){
+ const meTeam=teamId(r.currentPlayer);
+ const player=(r.state?.players||[]).find(p=>String(p?.id)===String(id));
+ const current=Number(inputValue)||0;
+ const key=String(id);
+ const previous=kickInputStates.get(key)||0;
+ kickInputStates.set(key,current);
+ if(!player||!meTeam||teamId(player)!==meTeam||key===String(r.currentPlayerId)){
+  kickRequestSignals.delete(key);
+  return;
+ }
+ const pressed=(current&16)!==0&&(previous&16)===0;
+ if(!pressed)return;
+ const now=Date.now(),prior=kickRequestSignals.get(key)||{count:0,at:0};
+ const count=now-prior.at<2400?prior.count+1:1;
+ kickRequestSignals.set(key,{count,at:now});
+ if(count>=3)passRequests.set(id,{id,until:now+6500,reason:'kick-button-spam'});
 }
 let neuralPolicy=null,neuralPolicyStatus='loading';
 let neuralLastAction={dx:0,dy:0,kick:false,valid:false};
@@ -431,11 +449,21 @@ onOpen:r=>{
 joined=r;pending=null;active=true;joinBtn.disabled=false;
 say(mode==='learn'?'Conectado. Registro de partida activo; ERV observa y guarda experiencias.':'Conectado. Registro pausado.');
 r.onPlayerChat=(playerId,message)=>registerPassRequest(playerId,message);
-r.onPlayerLeave=(player)=>{passRequests.delete(player?.id);requestSignals.delete(player?.id)};
+r.onPlayerInputChange=(playerId,inputValue)=>registerKickPassRequest(r,playerId,inputValue);
+r.onPlayerLeave=(player)=>{
+ const id=player?.id;
+ passRequests.delete(id);requestSignals.delete(id);
+ kickInputStates.delete(String(id));kickRequestSignals.delete(String(id));
+};
 r.onGameTick=()=>{try{think(r);report({status:'connected',roomConnected:true,roomConfigured:true,roomId,botName:name,avatar,ticks,role,error:null})}catch(err){console.error('ERV tick:',err)}};
 r.onGameStart=()=>{role='starting';r.setKeyState(0)};
 r.onGameStop=()=>{role='paused';r.setKeyState(0)};
-r.onPlayerTeamChange=pid=>{if(pid===r.currentPlayerId&&teamId(r.currentPlayer)===0){role='spectator';r.setKeyState(0)}};
+r.onPlayerTeamChange=pid=>{
+ kickInputStates.delete(String(pid));kickRequestSignals.delete(String(pid));
+ const changed=(r.state?.players||[]).find(p=>String(p?.id)===String(pid));
+ if(changed&&teamId(changed)!==teamId(r.currentPlayer))passRequests.delete(pid);
+ if(String(pid)===String(r.currentPlayerId)&&teamId(r.currentPlayer)===0){role='spectator';r.setKeyState(0)}
+};
 report({status:'connected',roomConnected:true,roomConfigured:true,roomId,botName:name,avatar,ticks:0,role:'waiting',error:null});
 try{r.sendChat(name+' conectado.')}catch(_){}
 },
