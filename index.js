@@ -459,7 +459,7 @@ function think(r){
     ?{x:directAction.dirX,y:directAction.dirY}
     :steerDirection(decision.target,mine,velocities.get(r.currentPlayerId)||{x:0,y:0});
   const kickIntent=directAction?directAction.kick:decision.kick;
-  const doKick=Boolean(kickIntent&&now-lastKick>120);
+  const doKick=Boolean(kickIntent&&now-lastKick>34);
   if(doKick)lastKick=now;
   r.setKeyState(keys(move.x,move.y,doKick));
   if(mode==='learn'&&decision.owner){
