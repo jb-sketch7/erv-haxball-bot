@@ -176,7 +176,7 @@ fetch('/erv-policy.json',{cache:'no-store'}).then(response=>{
 });
 const learned={passes:0,completedPasses:0,dribbles:0,turnovers:0,observations:0};
 const previousPlayers=new Map();let previousBall=null,lastPossessor=null,lastDribbleAt=0,lastRemoteLoad=0;
-function updateLearningStats(){const rate=learned.passes?Math.round(learned.completedPasses/learned.passes*100):0;document.getElementById('samples').textContent=learned.observations+' observations · '+learned.passes+' passes ('+rate+'% completed) · '+learned.dribbles+' dribbles · '+learned.turnovers+' turnovers · '+uploadedCount+' events in Neon'}
+function updateLearningStats(){const rate=learned.passes?Math.round(learned.completedPasses/learned.passes*100):0;document.getElementById('samples').textContent=learned.observations+' observations · '+learned.passes+' passes ('+rate+'% completed) · '+learned.dribbles+' dribbles · '+learned.turnovers+' turnovers · '+uploadedCount+' events in Neon · '+(patternMemory?patternMemory.count():0)+' tactical pattern observations'}
 async function loadRemoteKnowledge(){try{const r=await fetch('/api/training/knowledge');if(!r.ok)return;const d=await r.json(),v=d.stats||{};learned.observations=Number(v.observations)||0;learned.passes=Number(v.passes)||0;learned.completedPasses=Number(v.completedPasses)||0;learned.dribbles=Number(v.dribbles)||0;learned.turnovers=Number(v.turnovers)||0;uploadedCount=Number(d.total)||0;lastRemoteLoad=Date.now();updateLearningStats();document.getElementById('analysis').textContent='Match history loaded from Neon. Automatic recording will start when you join a room.'}catch(e){console.warn('Could not load remote match history',e)}}
 loadRemoteKnowledge();
 const DATA_KEY='erv_training_examples_v1';
@@ -393,7 +393,7 @@ function think(r){
    mineVelocity:velocities.get(r.currentPlayerId)||{x:0,y:0},
    players:tacticalPlayers,goalX:420,ballPredictions:ballForecast,passRequests:[...passRequests.values()].filter(q=>q.until>Date.now())
   });
-  if(patternMemory)patternMemory.observe({team,selfId:r.currentPlayerId,mine,ball,players:tacticalPlayers,decision,now});
+  if(mode==='learn'&&patternMemory){patternMemory.seedVideoReview();patternMemory.observe({team,selfId:r.currentPlayerId,mine,ball,players:tacticalPlayers,decision,now});}
   role=decision.role;
   // Vitor Kloy's MIT lookahead planner is used as a second-stage dribble
   // evaluator only while ERV itself controls the ball. Team decisions
