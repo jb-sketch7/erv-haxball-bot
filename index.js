@@ -530,7 +530,7 @@ function think(r){
   const tacticalMove=steerDirection(decision.target,mine,velocities.get(r.currentPlayerId)||{x:0,y:0});
   let learnedSupportMove=null,learnedCarrierMove=null,learnedCarrierKickMode=0;
   const policyReady=neuralPolicy?.obs_dim===42&&neuralPolicy?.deployment_gate_passed===true;
-  const modelMayHelp=["support-run","supporting"].includes(decision.role)&&policyReady&&!ownsBall;
+  const modelMayHelp=["support-run","supporting","1v1-active-press","1v1-controlled-press","1v1-shot-lane","1v1-goal-cover"].includes(decision.role)&&policyReady&&!ownsBall;
   const modelMayControl=ownsBall&&policyReady;
   if(modelMayHelp||modelMayControl){
     try{
@@ -761,6 +761,11 @@ app.post("/api/training/checkpoint",async(req,res)=>{
 });
 
 app.get("/api/training/policy",async(_req,res)=>{
+  try{
+    const staticPolicy=JSON.parse(require("fs").readFileSync(path.join(__dirname,"public","erv-policy.json"),"utf8"));
+    if(staticPolicy?.deployment_gate_passed===true&&staticPolicy?.obs_dim===42&&staticPolicy?.obs_type==="shared-nearest")
+      return res.json(staticPolicy);
+  }catch(error){}
   if(dbReady){
     try{
       const q=await pool.query("SELECT policy FROM public.erv_policy_artifacts WHERE policy->>'deployment_gate_passed'='true' AND policy->>'obs_dim'='42' AND policy->>'obs_type'='shared-nearest' ORDER BY id DESC LIMIT 1");
