@@ -1,10 +1,10 @@
 const assert = require("node:assert/strict");
 const { decide, steer } = require("../public/erv-tactics.js");
 
-function input({ mine, ball, ballVelocity, players }) {
+function input({ mine, ball, ballVelocity, players, selfId = 1 }) {
   return {
     team: 1,
-    selfId: 1,
+    selfId,
     mine,
     mineVelocity: { x: 0, y: 0 },
     ball,
@@ -85,3 +85,44 @@ assert.equal(stickySecond.owner?.id,1,
 assert.ok(["dribbling","self-pass","wall-self-pass","feint-fake","feint-exit","shooting","passing","bank-passing","danger-pass"].includes(stickySecond.role),
   "the carrier must keep an attacking action while a defender is directly in front");
 console.log("ERV possession/body-challenge regression passed: no false turnover on close contact.");
+
+
+// 2v2 defensive roles: when the opponent controls the ball, one bot must
+// stay goal-side and cover the keeper lane while the other closes the carrier.
+const press2v2 = decide(input({
+  selfId: 1,
+  mine: { x: 50, y: 0 },
+  ball: { x: 100, y: 0 },
+  ballVelocity: { x: 0, y: 0 },
+  players: [
+    { id: 2, team: 1, pos: { x: -320, y: 0 }, velocity: { x: 0, y: 0 } },
+    { id: 3, team: 2, pos: { x: 110, y: 0 }, velocity: { x: 0, y: 0 } },
+    { id: 4, team: 2, pos: { x: 240, y: 100 }, velocity: { x: 0, y: 0 } }
+  ]
+}));
+assert.ok(["carrier-shadow", "ball-winning-press"].includes(press2v2.role),
+  "the closer 2v2 defender must actively pressure the ball carrier across the field");
+assert.ok(press2v2.owner, "2v2 pressure decision must identify the rival carrier");
+assert.ok(Math.hypot(
+  press2v2.target.x - press2v2.owner.future.x,
+  press2v2.target.y - press2v2.owner.future.y
+) <= 55, "the 2v2 presser must close the carrier instead of leaving a large shooting gap");
+
+const keeper2v2 = decide(input({
+  selfId: 2,
+  mine: { x: -320, y: 0 },
+  ball: { x: 100, y: 0 },
+  ballVelocity: { x: 0, y: 0 },
+  players: [
+    { id: 1, team: 1, pos: { x: 50, y: 0 }, velocity: { x: 0, y: 0 } },
+    { id: 3, team: 2, pos: { x: 110, y: 0 }, velocity: { x: 0, y: 0 } },
+    { id: 4, team: 2, pos: { x: 240, y: 100 }, velocity: { x: 0, y: 0 } }
+  ]
+}));
+assert.equal(keeper2v2.role, "goal-cover",
+  "the second 2v2 defender must cover the goal while the first defender presses");
+assert.ok(Math.hypot(
+  keeper2v2.target.x - keeper2v2.owner.future.x,
+  keeper2v2.target.y - keeper2v2.owner.future.y
+) <= 58, "the 2v2 goalkeeper must shade the carrier from closer range");
+console.log("ERV 2v2 defensive-role regression passed: one presser, one goal-cover, close body pressure.");
