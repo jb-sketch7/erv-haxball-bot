@@ -764,6 +764,73 @@ def evaluation_passes_gate(results: dict[str, dict[str, int]]) -> bool:
     return min(scores) >= -2 and scores[0] >= 0 and map_floor >= -2 and sum(scores) >= 4
 
 
+def save_training_checkpoint(model: Policy, iteration: int) -> None:
+    """Persist the latest in-progress weights separately from the approved live policy."""
+    if not PUSH_TOKEN:
+        raise RuntimeError("ERV_SIM_PUSH_TOKEN is not configured")
+    weights = {
+        key: value.detach().cpu().tolist()
+        for key, value in model.state_dict().items()
+    }
+    payload = json.dumps({
+        "checkpoint": {"iteration": int(iteration), "weights": weights}
+    }, separators=(",", ":")).encode("utf-8")
+    request = urllib.request.Request(
+        BOT_API + "/api/training/checkpoint",
+        data=payload,
+        headers={"Content-Type": "application/json", "x-erv-sim-token": PUSH_TOKEN},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=45) as response:
+        if response.status < 200 or response.status >= 300:
+            raise RuntimeError(f"Checkpoint upload returned HTTP {response.status}")
+
+
+def load_training_checkpoint(model: Policy) -> int:
+    """Resume the most recent practice weights without changing the approved policy."""
+    try:
+        request = urllib.request.Request(
+            BOT_API + "/api/training/checkpoint",
+            headers={"User-Agent": "ERV-simulator"},
+        )
+        with urllib.request.urlopen(request, timeout=15) as response:
+            saved = json.loads(response.read().decode("utf-8")).get("checkpoint")
+        if not isinstance(saved, dict) or not isinstance(saved.get("weights"), dict):
+            return 0
+        current = model.state_dict()
+        restored = {}
+        for key, target in current.items():
+            raw = saved["weights"].get(key)
+            if raw is None:
+                return 0
+            tensor = torch.as_tensor(raw, dtype=target.dtype)
+            if tensor.shape != target.shape:
+                return 0
+            restored[key] = tensor
+        model.load_state_dict(restored, strict=True)
+        return max(0, int(saved.get("iteration", 0)))
+    except Exception as exc:
+        update_status(message=f"No resumable practice checkpoint found: {exc}")
+        return 0
+
+
+def clear_training_checkpoint() -> None:
+    if not PUSH_TOKEN:
+        return
+    try:
+        payload = json.dumps({"clear": True}).encode("utf-8")
+        request = urllib.request.Request(
+            BOT_API + "/api/training/checkpoint",
+            data=payload,
+            headers={"Content-Type": "application/json", "x-erv-sim-token": PUSH_TOKEN},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=20) as response:
+            response.read()
+    except Exception as exc:
+        update_status(message=f"Approved policy saved; checkpoint cleanup will retry later: {exc}")
+
+
 def train_loop() -> None:
     global worker
     torch.manual_seed(7)
@@ -789,13 +856,17 @@ def train_loop() -> None:
 
     model = Policy(obs_dim).to(DEVICE)
     seeded = load_seed_policy(model)
+    # Keep the approved policy as the immutable comparison baseline. In-progress
+    # practice is restored separately and can never replace this baseline by itself.
+    incumbent_state = copy.deepcopy(model.state_dict())
+    resumed_iteration = load_training_checkpoint(model)
     opponent = Policy(obs_dim).to(DEVICE)
     optimizer = torch.optim.Adam(model.parameters(), lr=LR)
 
     # The loaded incumbent is the baseline. A passing candidate must BEAT it;
     # merely passing the minimum gate is never enough to replace the best weights.
     best_net = 0
-    best_state = copy.deepcopy(model.state_dict())
+    best_state = copy.deepcopy(incumbent_state)
     best_evaluation: dict[str, dict[str, int]] | None = None
     has_evaluated_checkpoint = False
     update_status(message=(
@@ -805,7 +876,12 @@ def train_loop() -> None:
     ))
 
     pool: list[dict[str, torch.Tensor]] = []
-    iteration = 0
+    iteration = resumed_iteration
+    if resumed_iteration:
+        update_status(
+            iteration=iteration,
+            message=f"Resuming saved practice from iteration {iteration}; approved live policy remains protected.",
+        )
     env = seed_env
 
     while not stop_event.is_set():
@@ -923,12 +999,27 @@ def train_loop() -> None:
                 nn.utils.clip_grad_norm_(model.parameters(), 0.5)
                 optimizer.step()
 
+        try:
+            save_training_checkpoint(model, iteration)
+            checkpoint_message = f"Practice checkpoint saved at iteration {iteration}"
+        except Exception as exc:
+            checkpoint_message = f"Checkpoint save failed at iteration {iteration}: {exc}"
+        update_status(
+            iteration=iteration,
+            checkpoint_saved=checkpoint_message.startswith("Practice checkpoint saved"),
+            message=checkpoint_message,
+        )
+
         if iteration >= 20 and iteration % 5 == 0:
             # Compare against the current best saved weights, never against a
             # weak chase-only opponent or an arbitrarily selected older snapshot.
             incumbent = Policy(obs_dim).to(DEVICE)
             incumbent.load_state_dict(best_state)
-            format_results = evaluate(model, incumbent)
+            update_status(
+                iteration=iteration,
+                message=f"Iteration {iteration}: evaluating the candidate against the approved checkpoint across the supported maps and formats.",
+            )
+            format_results = evaluate(model, incumbent, n_envs=4, decisions=180)
             net = sum(item["net"] for item in format_results.values())
             candidate_goals = sum(item["candidate_goals"] for item in format_results.values())
             incumbent_goals = sum(item["opponent_goals"] for item in format_results.values())
@@ -945,6 +1036,7 @@ def train_loop() -> None:
                 best_model.load_state_dict(best_state)
                 try:
                     push_policy(export_policy(best_model, seed_env, iteration, best_evaluation))
+                    clear_training_checkpoint()
                     publish_message = "candidate passed H2H in 1v1–4v4 and was published"
                 except Exception as exc:
                     publish_message = f"candidate passed H2H; upload retry on STOP: {exc}"
@@ -977,6 +1069,7 @@ def train_loop() -> None:
             if best_evaluation is None:
                 raise RuntimeError("No passing evaluation is attached to the selected checkpoint.")
             push_policy(export_policy(final_model, seed_env, iteration, best_evaluation))
+            clear_training_checkpoint()
         except Exception as exc:
             update_status(message=f"Stopped; best evaluated policy upload failed: {exc}")
     else:
