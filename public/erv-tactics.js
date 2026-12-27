@@ -538,6 +538,9 @@
       return candidates[0]?.spot || {x:boundX(baseX,25),y:boundY(baseY,22)};
     }
 
+    const cornerZone = (ballSoon.x - ourGoal.x) * attack > activeBounds.halfX * 1.10
+      && Math.abs(ballSoon.y) > activeBounds.halfY * 0.52;
+
     function passCandidates() {
       const results = [];
       function addCandidate(mate, kind, receivePoint, aimPoint = receivePoint, bankWall = null) {
@@ -591,12 +594,13 @@
         const kindBonus = kind === "center-pass" ? 62
           : kind === "space-pass" ? 24
           : kind === "future-pass" ? 12 : 0;
+        const cornerCrossBonus = cornerZone && kind === "center-pass" ? 76 : 0;
         const score = forwardBonus + spaceBonus + laneBonus + runBonus
-          + arrivalBonus + requestBonus + kindBonus
+          + arrivalBonus + requestBonus + kindBonus + cornerCrossBonus
           + successProbability * 0.55
           - length * 0.12 - (lane.blocked ? 58 : 0);
         results.push({
-          kind, receiverId: mate.id, point: aimPoint, receivePoint,
+          kind, receiverId: mate.id, point: aimPoint, receivePoint, bankWall,
           forward, length, lane: lane.minimum, open, requested, alone,
           unmarkedRunner, score, flight, blocked: lane.blocked,
           successProbability, receiverEta, receiverGap,
@@ -655,9 +659,9 @@
         // Cross from an advanced wide area into a central shooting pocket.
         // The teammate must be able to reach the target around ball arrival.
         const progressFromOwnGoal = (ballSoon.x - ourGoal.x) * attack;
-        const inCrossingZone = progressFromOwnGoal > activeBounds.halfX * 1.20
+        const inCrossingZone = cornerZone || (progressFromOwnGoal > activeBounds.halfX * 1.20
           && (Math.abs(ballSoon.y) > activeBounds.halfY * 0.22
-            || dist(ballSoon, theirGoal) < 300);
+            || dist(ballSoon, theirGoal) < 300));
         if (inCrossingZone) {
           const crossPoint = {
             x: boundX(theirGoal.x - attack * 112, 18),
@@ -713,44 +717,56 @@
       const goalDistance = dist(ballSoon, theirGoal);
       const goalie = opponents.filter(p => Math.abs(p.pos.x - theirGoal.x) < 175)
         .sort((a, b) => dist(predictPlayer(a, 0.18), theirGoal) - dist(predictPlayer(b, 0.18), theirGoal))[0] || null;
-      // Sample the full usable mouth, including narrow corners; the best target
-      // is selected by predicted keeper coverage and opponent interception.
       const mouth = Math.max(18, activeBounds.goalHalf - 8);
       const goalYs = [-0.96,-0.88,-0.80,-0.70,-0.60,-0.48,-0.36,-0.22,-0.08,0.08,0.22,0.36,0.48,0.60,0.70,0.80,0.88,0.96]
         .map(k => k * mouth);
-      for (const y of goalYs) {
-        const point = { x: theirGoal.x, y };
-        const flight = estimateKickFlight(goalDistance, ballVelocity, unit(point.x-ballSoon.x, point.y-ballSoon.y), ballPhysics);
-        const safety = laneSafety(ballSoon, point, flight, opponents, ballAt);
+      const cornerApproach = (ballSoon.x - ourGoal.x) * attack > activeBounds.halfX * 1.10
+        && Math.abs(ballSoon.y) > activeBounds.halfY * 0.48;
+      function addShot(aimPoint, goalPoint, type, bankWall = null) {
+        const flight = estimateKickFlight(dist(ballSoon, aimPoint), ballVelocity,
+          unit(aimPoint.x-ballSoon.x, aimPoint.y-ballSoon.y), ballPhysics);
+        const safety = laneSafety(ballSoon, aimPoint, flight, opponents, ballAt, bankWall);
         const keeperPos = goalie ? predictPlayer(goalie, flight) : null;
-        const keeperGap = keeperPos ? dist(keeperPos, point) : 220;
+        const keeperGap = keeperPos ? dist(keeperPos, goalPoint) : 220;
         const keeperAwayFromLine = goalie ? Math.max(0, dist(keeperPos, theirGoal) - 28) : 180;
-        const angleCost = Math.abs(y - ballSoon.y) * 0.075;
+        const angleCost = Math.abs(goalPoint.y - ballSoon.y) * 0.075;
         const distanceCost = Math.max(0, goalDistance - 230) * 0.055;
-        const cornerBonus = Math.abs(y) > mouth * 0.68 ? 9 : 0;
+        const cornerBonus = Math.abs(goalPoint.y) > mouth * 0.68 ? 9 : 0;
+        const bankBonus = type === "bank-shot" ? (cornerApproach ? 18 : 5) : 0;
         const emptyNetBonus = !goalie ? 88 : 0;
         const keeperOutBonus = goalie && keeperAwayFromLine > 75 ? 42 : 0;
         const score = Math.min(safety.minimum, 150) * 1.02
-          + Math.min(keeperGap, 190) * 0.82
-          + emptyNetBonus + keeperOutBonus + cornerBonus
-          - angleCost - distanceCost
+          + Math.min(keeperGap, 190) * 0.82 + emptyNetBonus + keeperOutBonus
+          + cornerBonus + bankBonus - angleCost - distanceCost
           - (safety.blocked ? 105 : 0);
         const laneFactor = clamp((safety.minimum - 18) / 118, 0, 1);
         const keeperFactor = goalie ? clamp((keeperGap - 18) / 120, 0, 1) : 1;
         const distanceFactor = clamp(1 - Math.max(0, goalDistance - 155) / 650, 0.18, 1);
-        const angleFactor = clamp(1 - Math.abs(y - ballSoon.y) / (goalDistance + 75), 0.30, 1);
+        const angleFactor = clamp(1 - Math.abs(goalPoint.y - ballSoon.y) / (goalDistance + 75), 0.30, 1);
         let successProbability = 8 + laneFactor * 38 + keeperFactor * 30
           + distanceFactor * 18 + angleFactor * 6;
         if (safety.blocked) successProbability -= 28;
         if (safety.minimum < 28) successProbability -= 8;
+        if (type === "bank-shot") successProbability -= 5;
         successProbability = Math.round(clamp(successProbability, 2, 98));
-        options.push({
-          point, score, lane: safety.minimum, keeper: keeperGap,
-          keeperAway: keeperAwayFromLine, hasGoalie: Boolean(goalie),
-          blocked: safety.blocked, flight, successProbability
-        });
+        options.push({point:aimPoint,goalPoint,type,bankWall,score,lane:safety.minimum,
+          keeper:keeperGap,keeperAway:keeperAwayFromLine,hasGoalie:Boolean(goalie),
+          blocked:safety.blocked,flight,successProbability});
       }
-      return options.sort((a, b) => b.score - a.score);
+      for (const y of goalYs) {
+        const goalPoint = {x:theirGoal.x,y};
+        addShot(goalPoint,goalPoint,"direct-shot");
+        if (cornerApproach) {
+          for (const wall of [-activeBounds.halfY+14,activeBounds.halfY-14]) {
+            const canReachWall = wall > 0 ? ballSoon.y < wall-7 : ballSoon.y > wall+7;
+            if (!canReachWall) continue;
+            const mirroredGoal = {x:theirGoal.x,y:2*wall-y};
+            if ((mirroredGoal.y-ballSoon.y)*(wall-ballSoon.y)<=0) continue;
+            addShot(mirroredGoal,goalPoint,"bank-shot",wall);
+          }
+        }
+      }
+      return options.sort((a,b)=>b.score-a.score);
     }
     if (ownGoalIncoming) {
       if (selfCanSave && ownGoalSavePoint) {
@@ -849,10 +865,15 @@
       // A clear teammate request is a strong tactical signal, even when the
       // receiver has a nearby marker; prefer a safe direct/bank lane over ignoring it.
       const requestedPass = bestPass && bestPass.requested
+        && bestPass.successProbability >= 50
         && bestPass.lane > 8 && bestPass.open > 22 && !bestPass.blocked;
       const safeAvailablePass = bestPass && own.length > 1
-        && bestPass.lane > 12 && bestPass.open > 26 && !bestPass.blocked
+        && bestPass.successProbability >= 56
+        && bestPass.lane > 12 && bestPass.open > 34 && !bestPass.blocked
         && bestPass.length > 42 && bestPass.length < 360;
+      const cornerCross = cornerZone && bestPass
+        && bestPass.kind === "center-pass" && bestPass.successProbability >= 55
+        && bestPass.open > 52 && bestPass.lane > 18 && !bestPass.blocked;
       // Reward a clean combination pass when the receiver is already moving
       // into space. The old rule often kept dribbling under pressure because
       // it treated a nearby opponent as a reason NOT to release the ball.
@@ -861,7 +882,7 @@
         && bestPass.lane > 24 && !bestPass.blocked
         && bestPass.length < 260;
       const passIsClearlyBetter = bestPass && (
-        freeRunner || requestedFree || requestedPass || keeperDrawPass || easyCombination ||
+        cornerCross || freeRunner || requestedFree || requestedPass || keeperDrawPass || easyCombination ||
         (safeAvailablePass && bestPass.score > 42
           && (pressure < 115 || bestPass.forward > 24 || bestPass.open > 82))
       );
@@ -1143,7 +1164,10 @@
         // those roles must be allowed to execute its chosen action; previously
         // clearances and self-passes were planned but never actually kicked.
         const kickFlight = estimateKickFlight(dist(ball, aimPoint), ballVelocity, unit(aimPoint.x-ball.x, aimPoint.y-ball.y), ballPhysics);
-        const kickLane = laneSafety(ball, aimPoint, kickFlight, opponents, ballAt);
+        const selectedBankWall = role === "shooting"
+          ? (bestShot && bestShot.bankWall)
+          : (role === "bank-passing" && bestPass ? bestPass.bankWall : null);
+        const kickLane = laneSafety(ball, aimPoint, kickFlight, opponents, ballAt, selectedBankWall);
         const minimumLane = role === "shooting" ? 9
           : (role === "passing" || role === "bank-passing" || role === "danger-pass") ? 10 : 7;
         const clearKickLane = !kickLane.blocked && kickLane.minimum > minimumLane;
@@ -1169,7 +1193,14 @@
         prediction.passSuccessProbability = bestPass && bestPass.successProbability;
         prediction.passReceiverEta = bestPass && Number(bestPass.receiverEta.toFixed(2));
       }
-      if (role === "shooting") prediction.shotTarget = aimPoint;
+      if (role === "shooting") {
+        prediction.shotTarget = bestShot?.goalPoint || aimPoint;
+        prediction.shotAimPoint = aimPoint;
+        prediction.shotType = bestShot?.type || "direct-shot";
+        prediction.shotSuccessProbability = bestShot?.successProbability ?? null;
+      }
+      prediction.cornerZone = cornerZone;
+      prediction.possessionIntent = ["dribbling","self-pass","wall-self-pass","feint-fake","feint-exit"].includes(role);
     } else if (teammateHasBall) {
       // If the carrier has played a pass toward us, receive it instead of
       // continuing to run away into a support lane. Require a real forward
