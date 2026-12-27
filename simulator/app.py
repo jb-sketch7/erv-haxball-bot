@@ -1,0 +1,403 @@
+from __future__ import annotations
+
+import copy
+import json
+import os
+import threading
+import time
+import urllib.error
+import urllib.request
+from typing import Any
+
+import numpy as np
+import torch
+import torch.nn as nn
+from torch.distributions import Categorical
+from fastapi import FastAPI, Header, HTTPException
+from haxballgym import (
+    BLUE, RED, CombinedReward, DiscreteAction, Env, GoalCondition,
+    GoalReward, KickoffMutator, SharedObs, TimeoutCondition,
+    TransitionEngine, VelocityBallToGoal, VelocityPlayerToBall,
+)
+
+torch.set_num_threads(1)
+DEVICE = torch.device("cpu")
+BOT_API = os.getenv("ERV_BOT_API_URL", "https://erv-haxball-bot.onrender.com").rstrip("/")
+PUSH_TOKEN = os.getenv("ERV_SIM_PUSH_TOKEN", "")
+CONTROL_TOKEN = os.getenv("ERV_SIM_CONTROL_TOKEN", "")
+N_ENVS = int(os.getenv("ERV_SIM_ENVS", "16"))
+ROLLOUT = 32
+TICK_SKIP = 8
+HIDDEN = 256
+EPOCHS = 3
+MINIBATCHES = 4
+LR = 2.5e-4
+GAMMA = 0.9817
+GAE_LAMBDA = 0.95
+CLIP = 0.2
+
+app = FastAPI(title="ERV HaxBall Real-Physics Simulator", version="1.0.0")
+stop_event = threading.Event()
+worker: threading.Thread | None = None
+state_lock = threading.Lock()
+status: dict[str, Any] = {
+    "state": "idle", "iteration": 0, "best_score": None, "last_score": None,
+    "red_goals": 0, "blue_goals": 0, "message": "Ready",
+    "physics": "HaxballGym Rust physics core", "team_size": "4v4 self-play",
+    "policy": "42-feature shared-nearest; deployable to 1v1–4v4",
+    "started_at": None, "updated_at": time.time(),
+}
+
+
+def update_status(**values: Any) -> None:
+    with state_lock:
+        status.update(values)
+        status["updated_at"] = time.time()
+
+
+def make_env(n_envs: int, n_red: int = 4, n_blue: int = 4) -> Env:
+    engine = TransitionEngine(
+        n_envs, n_red, n_blue, step_limit=2400, tick_skip=TICK_SKIP, stadium="classic"
+    )
+    obs_builder = SharedObs(k_team=3, k_opp=3, pos_coef="auto")
+    return Env(
+        engine=engine,
+        obs_builder=obs_builder,
+        action_parser=DiscreteAction(kick_values=2),
+        reward_fn=CombinedReward(
+            (VelocityPlayerToBall(), 1.0),
+            (VelocityBallToGoal(), 1.0),
+            (GoalReward(), 5.0),
+        ),
+        termination_cond=GoalCondition(),
+        truncation_cond=TimeoutCondition(2400),
+        state_mutator=KickoffMutator(),
+    )
+
+
+class Policy(nn.Module):
+    def __init__(self, obs_dim: int = 42):
+        super().__init__()
+        self.trunk = nn.Sequential(
+            nn.Linear(obs_dim, HIDDEN), nn.Tanh(),
+            nn.Linear(HIDDEN, HIDDEN), nn.Tanh(),
+        )
+        self.head_x = nn.Linear(HIDDEN, 3)
+        self.head_y = nn.Linear(HIDDEN, 3)
+        self.head_k = nn.Linear(HIDDEN, 2)
+        self.value = nn.Linear(HIDDEN, 1)
+
+    def forward(self, obs: torch.Tensor):
+        h = self.trunk(obs)
+        return self.head_x(h), self.head_y(h), self.head_k(h), self.value(h).squeeze(-1)
+
+    def act(self, obs: torch.Tensor):
+        lx, ly, lk, value = self(obs)
+        dx, dy, dk = Categorical(logits=lx), Categorical(logits=ly), Categorical(logits=lk)
+        bins = torch.stack([dx.sample(), dy.sample(), dk.sample()], dim=-1)
+        logp = dx.log_prob(bins[:, 0]) + dy.log_prob(bins[:, 1]) + dk.log_prob(bins[:, 2])
+        return bins, logp, value
+
+    def deterministic(self, obs: torch.Tensor) -> np.ndarray:
+        with torch.no_grad():
+            lx, ly, lk, _ = self(obs)
+            return torch.stack([lx.argmax(-1), ly.argmax(-1), lk.argmax(-1)], -1).cpu().numpy()
+
+    def evaluate(self, obs: torch.Tensor, bins: torch.Tensor):
+        lx, ly, lk, value = self(obs)
+        dx, dy, dk = Categorical(logits=lx), Categorical(logits=ly), Categorical(logits=lk)
+        logp = dx.log_prob(bins[:, 0]) + dy.log_prob(bins[:, 1]) + dk.log_prob(bins[:, 2])
+        entropy = dx.entropy() + dy.entropy() + dk.entropy()
+        return logp, entropy, value
+
+
+def layer_from_policy(layer: nn.Linear, source: dict[str, Any]) -> None:
+    with torch.no_grad():
+        layer.weight.copy_(torch.tensor(source["w"], dtype=torch.float32))
+        layer.bias.copy_(torch.tensor(source["b"], dtype=torch.float32))
+
+
+def load_seed_policy(model: Policy) -> bool:
+    try:
+        request = urllib.request.Request(BOT_API + "/api/training/policy", headers={"User-Agent": "ERV-simulator"})
+        with urllib.request.urlopen(request, timeout=12) as response:
+            policy = json.loads(response.read().decode("utf-8"))
+        if policy.get("obs_dim") != 42 or policy.get("obs_type") != "shared-nearest":
+            return False
+        layer_from_policy(model.trunk[0], policy["trunk0"])
+        layer_from_policy(model.trunk[2], policy["trunk2"])
+        layer_from_policy(model.head_x, policy["head_x"])
+        layer_from_policy(model.head_y, policy["head_y"])
+        layer_from_policy(model.head_k, policy["head_k"])
+        return True
+    except Exception as exc:
+        update_status(message=f"Starting from fresh weights (seed policy unavailable: {exc})")
+        return False
+
+
+def export_policy(model: Policy, env: Env, iteration: int) -> dict[str, Any]:
+    engine = env.engine
+    goal_x = float(max(
+        np.abs(engine._goal_p0[:, 0]).max(),
+        np.abs(engine._goal_p1[:, 0]).max(),
+    ))
+    pos_coef = [float(x) for x in env.obs_builder.pos_coef]
+
+    def layer(value: nn.Linear) -> dict[str, Any]:
+        return {
+            "w": value.weight.detach().cpu().tolist(),
+            "b": value.bias.detach().cpu().tolist(),
+        }
+
+    return {
+        "obs_dim": 42,
+        "name": f"ERV-Shared-SelfPlay-{iteration}",
+        "stadium_name": "classic",
+        "obs_type": "shared-nearest",
+        "team_slots": 3,
+        "opponent_slots": 3,
+        "pos_coef": pos_coef,
+        "goal_x": goal_x,
+        "stadium_hbs": None,
+        "trunk0": layer(model.trunk[0]),
+        "trunk2": layer(model.trunk[2]),
+        "head_x": layer(model.head_x),
+        "head_y": layer(model.head_y),
+        "head_k": layer(model.head_k),
+    }
+
+
+def push_policy(policy: dict[str, Any]) -> None:
+    if not PUSH_TOKEN:
+        raise RuntimeError("ERV_SIM_PUSH_TOKEN is not configured")
+    payload = json.dumps({"policy": policy}, separators=(",", ":")).encode("utf-8")
+    request = urllib.request.Request(
+        BOT_API + "/api/training/policy",
+        data=payload,
+        headers={"Content-Type": "application/json", "x-erv-sim-token": PUSH_TOKEN},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=20) as response:
+        if response.status < 200 or response.status >= 300:
+            raise RuntimeError(f"Policy upload returned HTTP {response.status}")
+
+
+def chase_actions(state, blue_slots: np.ndarray, n_envs: int) -> np.ndarray:
+    delta = state.ball_pos[:, None, :] - state.player_pos[:, blue_slots, :]
+    dx = np.sign(delta[..., 0]).astype(np.int64) + 1
+    dy = np.sign(delta[..., 1]).astype(np.int64) + 1
+    kick = (np.linalg.norm(delta, axis=-1) < 31.0).astype(np.int64)
+    return np.stack([dx, dy, kick], axis=-1)
+
+
+@torch.no_grad()
+def evaluate(model: Policy, n_envs: int = 8, decisions: int = 240) -> tuple[int, int]:
+    env = make_env(n_envs, 4, 4)
+    obs = env.reset()
+    teams = env.engine._teams.reshape(-1)
+    red_idx = np.flatnonzero(teams == RED)
+    blue_idx = np.flatnonzero(teams == BLUE)
+    red_goals = blue_goals = 0
+    for _ in range(decisions):
+        flat = obs.reshape(n_envs * 8, 42)
+        red_actions = model.deterministic(torch.as_tensor(flat[red_idx], dtype=torch.float32))
+        acts = np.zeros((n_envs * 8, 3), dtype=np.int64)
+        acts[red_idx] = red_actions
+        acts[blue_idx] = chase_actions(env.prev_state, np.arange(4, 8), n_envs).reshape(-1, 3)
+        obs, _, _, _ = env.step(acts.reshape(n_envs, 8, 3))
+        scored = env.prev_state.scored
+        red_goals += int(np.count_nonzero(scored == BLUE))
+        blue_goals += int(np.count_nonzero(scored == RED))
+    return red_goals, blue_goals
+
+
+def train_loop() -> None:
+    global worker
+    torch.manual_seed(7)
+    rng = np.random.default_rng(7)
+    env = make_env(N_ENVS, 4, 4)
+    obs = env.reset()
+    obs_dim = env.obs_dim
+    if obs_dim != 42:
+        raise RuntimeError(f"Expected 42 shared-nearest features, got {obs_dim}")
+
+    model = Policy(obs_dim).to(DEVICE)
+    seeded = load_seed_policy(model)
+    opponent = Policy(obs_dim).to(DEVICE)
+    optimizer = torch.optim.Adam(model.parameters(), lr=LR)
+    teams = env.engine._teams.reshape(-1)
+    red_idx = np.flatnonzero(teams == RED)
+    blue_idx = np.flatnonzero(teams == BLUE)
+    red_t = torch.as_tensor(red_idx, dtype=torch.long)
+    blue_t = torch.as_tensor(blue_idx, dtype=torch.long)
+    batch_players = len(red_idx)
+
+    best_net = -10**9
+    best_state = copy.deepcopy(model.state_dict())
+    initial = export_policy(model, env, 0)
+    try:
+        push_policy(initial)
+        update_status(message="Seeded from the saved ERV policy" if seeded else "Initial policy published; training from fresh weights")
+    except Exception as exc:
+        update_status(message=f"Training started; initial policy upload pending: {exc}")
+
+    S = {
+        "obs": torch.zeros(ROLLOUT, batch_players, obs_dim),
+        "bins": torch.zeros(ROLLOUT, batch_players, 3, dtype=torch.long),
+        "logp": torch.zeros(ROLLOUT, batch_players),
+        "value": torch.zeros(ROLLOUT, batch_players),
+        "reward": torch.zeros(ROLLOUT, batch_players),
+        "done": torch.zeros(ROLLOUT, batch_players),
+    }
+    pool: list[dict[str, torch.Tensor]] = []
+    iteration = 0
+
+    while not stop_event.is_set():
+        iteration += 1
+        opponent.load_state_dict(pool[int(rng.integers(len(pool)))] if pool and rng.random() < 0.2 else {
+            k: v.detach().clone() for k, v in model.state_dict().items()
+        })
+
+        for t in range(ROLLOUT):
+            if stop_event.is_set():
+                break
+            flat = obs.reshape(N_ENVS * 8, obs_dim)
+            tensor_obs = torch.as_tensor(flat, dtype=torch.float32, device=DEVICE)
+            with torch.no_grad():
+                bins, logp, value = model.act(tensor_obs[red_t])
+                opponent_bins = opponent.act(tensor_obs[blue_t])[0]
+            S["obs"][t] = tensor_obs[red_t].cpu()
+            S["bins"][t] = bins.cpu()
+            S["logp"][t] = logp.cpu()
+            S["value"][t] = value.cpu()
+
+            acts = np.zeros((N_ENVS * 8, 3), dtype=np.int64)
+            acts[red_idx] = bins.cpu().numpy()
+            acts[blue_idx] = opponent_bins.cpu().numpy()
+            obs, rewards, terminated, truncated = env.step(acts.reshape(N_ENVS, 8, 3))
+            S["reward"][t] = torch.as_tensor(rewards.reshape(-1)[red_idx], dtype=torch.float32)
+            dones = np.repeat((terminated | truncated).astype(np.float32), 8)[red_idx]
+            S["done"][t] = torch.as_tensor(dones, dtype=torch.float32)
+
+        if stop_event.is_set():
+            break
+
+        with torch.no_grad():
+            flat = obs.reshape(N_ENVS * 8, obs_dim)
+            last_value = model(torch.as_tensor(flat, dtype=torch.float32)[red_t])[3].cpu()
+
+        advantages = torch.zeros_like(S["reward"])
+        last = torch.zeros(batch_players)
+        for t in reversed(range(ROLLOUT)):
+            nonterminal = 1.0 - S["done"][t]
+            next_value = last_value if t == ROLLOUT - 1 else S["value"][t + 1]
+            delta = S["reward"][t] + GAMMA * next_value * nonterminal - S["value"][t]
+            last = delta + GAMMA * GAE_LAMBDA * nonterminal * last
+            advantages[t] = last
+        returns = advantages + S["value"]
+
+        batch_obs = S["obs"].reshape(ROLLOUT * batch_players, obs_dim)
+        batch_bins = S["bins"].reshape(ROLLOUT * batch_players, 3)
+        old_logp = S["logp"].reshape(-1)
+        adv = advantages.reshape(-1)
+        target_returns = returns.reshape(-1)
+        adv = (adv - adv.mean()) / (adv.std() + 1e-8)
+        indices = np.arange(ROLLOUT * batch_players)
+        mb = max(1, len(indices) // MINIBATCHES)
+
+        for _ in range(EPOCHS):
+            rng.shuffle(indices)
+            for start in range(0, len(indices), mb):
+                idx = torch.as_tensor(indices[start:start + mb], dtype=torch.long)
+                logp, entropy, value = model.evaluate(batch_obs[idx], batch_bins[idx])
+                ratio = (logp - old_logp[idx]).exp()
+                policy_loss = -torch.minimum(
+                    ratio * adv[idx],
+                    torch.clamp(ratio, 1 - CLIP, 1 + CLIP) * adv[idx],
+                ).mean()
+                value_loss = 0.5 * (value - target_returns[idx]).pow(2).mean()
+                loss = policy_loss + 0.5 * value_loss - 0.01 * entropy.mean()
+                optimizer.zero_grad()
+                loss.backward()
+                nn.utils.clip_grad_norm_(model.parameters(), 0.5)
+                optimizer.step()
+
+        update_status(iteration=iteration)
+        if iteration % 10 == 0:
+            red_goals, blue_goals = evaluate(model)
+            net = red_goals - blue_goals
+            improved = net >= best_net
+            publish_message = "best policy retained"
+            if improved:
+                best_net = net
+                best_state = copy.deepcopy(model.state_dict())
+                best_model = Policy(obs_dim).to(DEVICE)
+                best_model.load_state_dict(best_state)
+                policy = export_policy(best_model, env, iteration)
+                try:
+                    push_policy(policy)
+                    publish_message = "new best policy published to Neon"
+                except Exception as exc:
+                    publish_message = f"best policy retained locally; upload retry on STOP: {exc}"
+            pool.append({k: v.detach().clone() for k, v in model.state_dict().items()})
+            if len(pool) > 12:
+                pool.pop(0)
+            update_status(
+                iteration=iteration, best_score=best_net, last_score=net,
+                red_goals=red_goals, blue_goals=blue_goals,
+                message=f"Self-play 4v4 · {N_ENVS} parallel matches · {publish_message}",
+            )
+
+    # Always publish the best fully evaluated checkpoint on a manual stop.
+    final_model = Policy(obs_dim).to(DEVICE)
+    final_model.load_state_dict(best_state)
+    try:
+        push_policy(export_policy(final_model, env, iteration))
+    except Exception as exc:
+        update_status(message=f"Stopped; policy upload failed: {exc}")
+    update_status(state="stopped", message="Training stopped. Normal matches remain read-only.", iteration=iteration)
+
+
+@app.get("/health")
+def health():
+    return {"ok": True, "service": "ERV real-physics simulator", "physics": status["physics"]}
+
+
+@app.get("/status")
+def get_status():
+    with state_lock:
+        return dict(status)
+
+
+def check_control(token: str | None) -> None:
+    if not CONTROL_TOKEN or token != CONTROL_TOKEN:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+
+@app.post("/start")
+def start_training(x_erv_control_token: str | None = Header(default=None)):
+    global worker
+    check_control(x_erv_control_token)
+    if worker and worker.is_alive():
+        return {"ok": True, "status": "already_running", **get_status()}
+    stop_event.clear()
+    update_status(state="starting", iteration=0, started_at=time.time(), message="Starting real-physics self-play")
+    worker = threading.Thread(target=run_guarded, daemon=True)
+    worker.start()
+    return {"ok": True, "status": "starting"}
+
+
+def run_guarded() -> None:
+    try:
+        update_status(state="running", message="Building the 4v4 HaxBall physics environments")
+        train_loop()
+    except Exception as exc:
+        update_status(state="error", message=f"{type(exc).__name__}: {exc}")
+
+
+@app.post("/stop")
+def stop_training(x_erv_control_token: str | None = Header(default=None)):
+    check_control(x_erv_control_token)
+    stop_event.set()
+    update_status(message="Stop requested; finishing the current PPO update")
+    return {"ok": True, "status": "stopping"}
