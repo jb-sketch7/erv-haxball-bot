@@ -1019,6 +1019,23 @@ def run_guarded() -> None:
         update_status(state="error", message=f"{type(exc).__name__}: {exc}")
 
 
+@app.on_event("startup")
+def auto_start_training() -> None:
+    """Optional one-shot boot trigger for the dedicated simulator service."""
+    global worker
+    if os.getenv("ERV_AUTO_TRAIN", "0") != "1":
+        return
+    if worker and worker.is_alive():
+        return
+    stop_event.clear()
+    update_status(
+        state="starting", iteration=0, started_at=time.time(),
+        message="Auto-starting multi-stadium 1v1-first training",
+    )
+    worker = threading.Thread(target=run_guarded, daemon=True)
+    worker.start()
+
+
 @app.post("/stop")
 def stop_training(x_erv_control_token: str | None = Header(default=None)):
     check_control(x_erv_control_token)
