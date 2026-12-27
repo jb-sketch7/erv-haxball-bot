@@ -118,6 +118,8 @@ def build_dataset(replay_path,output_path,target_session):
     current=defaultdict(int);kick_age=defaultdict(int);cursor=0
     target_slot=slots[target_session];target_team=int(target["team"])
     observations=[];actions=[]
+    window_obs=None;window_dx=0;window_dy=0;window_kick=False;window_rfs=False
+    rfs_threshold=max(2,int(room.get("kick_rate_min",2)))
     for frame in range(frames):
         while cursor<len(events) and events[cursor][0]<=frame:
             _,pid,new=events[cursor];old=current[pid]
@@ -126,18 +128,26 @@ def build_dataset(replay_path,output_path,target_session):
             current[pid]=new;cursor+=1
         for pid,mask in list(current.items()):
             if mask&KICK:kick_age[pid]+=1
+        if frame%8==0:
+            window_obs=obs_builder.build_obs(state)[0,target_slot].astype(np.float32,copy=True)
+            window_dx=0;window_dy=0;window_kick=False;window_rfs=False
+        target_mask=current[target_session]
+        tdx,tdy,tkick=input_mask_to_bins(target_mask)
+        window_dx+=tdx-1;window_dy+=tdy-1
+        if target_mask&KICK:
+            window_kick=True
+            if kick_age[target_session]>=rfs_threshold:window_rfs=True
         bins=np.zeros((1,engine.n_players,3),dtype=np.int64);bins[...,0:2]=1
         for session,slot in slots.items():
             mask=current[session];dx,dy,kick=input_mask_to_bins(mask)
             if int(by_session[session]["team"])==2:dx=2-dx
-            if mask&KICK:kick=2 if kick_age[session]>=2 else 1
+            if mask&KICK:kick=2 if kick_age[session]>=rfs_threshold else 1
             bins[0,slot]=[dx,dy,kick]
-        if frame%8==0:
-            observations.append(obs_builder.build_obs(state)[0,target_slot].astype(np.float32,copy=True))
-            mask=current[target_session];dx,dy,kick=input_mask_to_bins(mask)
+        if frame%8==7 or frame==frames-1:
+            dx=int(np.sign(window_dx))+1;dy=int(np.sign(window_dy))+1
             if target_team==2:dx=2-dx
-            if mask&KICK:kick=2 if kick_age[target_session]>=2 else 1
-            actions.append([dx,dy,kick])
+            kick=2 if window_rfs else (1 if window_kick else 0)
+            observations.append(window_obs);actions.append([dx,dy,kick])
         engine_actions=parser.parse_actions(bins)
         engine_actions[...,0]*=np.where(engine._teams==RED,1,-1)
         state=engine.step(engine_actions)
