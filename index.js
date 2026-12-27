@@ -317,16 +317,21 @@ function readNeuralGeometry(r){
  for(const stadium of candidates){
   const halfX=Number(stadium.width),halfY=Number(stadium.height);
   if(Number.isFinite(halfX)&&halfX>=150&&Number.isFinite(halfY)&&halfY>=75){
-   return{halfX,halfY,goalX:bounds.halfX};
+   return{px:1/(halfX*1.1),py:1/(halfY*1.1),goalX:bounds.halfX};
   }
  }
- return{halfX:bounds.halfX,halfY:bounds.halfY,goalX:bounds.halfX};
+ return{
+  px:Number(neuralPolicy.pos_coef?.[0])||1/440,
+  py:Number(neuralPolicy.pos_coef?.[1])||1/187,
+  goalX:Number(neuralPolicy.goal_x)||370
+ };
 }
 function buildNeuralObservation(team,selfId,mine,mineVelocity,ball,ballVelocity,players,geometry){
  const sx=team===1?1:-1;
- // Same map-relative normalization used by SharedObs(pos_coef="auto").
- const halfX=Number(geometry?.halfX)||420,halfY=Number(geometry?.halfY)||187;
- const px=1/(halfX*1.1),py=1/(halfY*1.1);
+ // Keep the saved normalization when stadium geometry is unavailable; otherwise
+ // use the active map's HaxBallGym auto scale.
+ const px=Number(geometry?.px)||Number(neuralPolicy.pos_coef?.[0])||1/440;
+ const py=Number(geometry?.py)||Number(neuralPolicy.pos_coef?.[1])||1/187;
  const goalX=Number(geometry?.goalX)||Number(neuralPolicy.goal_x)||370,targetX=sx*goalX;
  // HaxBall live coordinates are screen-down; HaxBallGym uses world-up.
  const velocity=v=>({x:(Number(v?.x)||0)/60*0.1,y:-(Number(v?.y)||0)/60*0.1});
