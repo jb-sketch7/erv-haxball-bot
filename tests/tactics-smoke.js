@@ -68,3 +68,20 @@ const duel = decide(input({
 assert.ok(duel && duel.target && duel.role,
   "1v1 pressure must evaluate feints and self-passes without crashing");
 console.log("ERV 1v1 pressure smoke test passed: feint/self-pass candidate evaluation.");
+
+// Possession must remain with our carrier through a close body challenge,
+// instead of flipping sides every tick and switching the planner to defense.
+const stickyFirst = decide(input({
+  mine: {x:-20,y:0}, ball:{x:0,y:0}, ballVelocity:{x:0,y:0},
+  players:[{id:2,team:2,pos:{x:90,y:0},velocity:{x:0,y:0}}]
+}));
+assert.equal(stickyFirst.owner?.id,1,"our bot should own the ball before the challenge");
+const stickySecond = decide(input({
+  mine: {x:-31,y:0}, ball:{x:0,y:0}, ballVelocity:{x:0,y:0},
+  players:[{id:2,team:2,pos:{x:22,y:0},velocity:{x:0,y:0}}]
+}));
+assert.equal(stickySecond.owner?.id,1,
+  "a small distance advantage during body contact must not flip possession to the rival");
+assert.ok(["dribbling","self-pass","wall-self-pass","feint-fake","feint-exit","shooting","passing","bank-passing","danger-pass"].includes(stickySecond.role),
+  "the carrier must keep an attacking action while a defender is directly in front");
+console.log("ERV possession/body-challenge regression passed: no false turnover on close contact.");
