@@ -1,4 +1,4 @@
-name: Train ERV from K.I.K.O. replay + 5,000 HaxBall iterations
+name: Train ERV ball control from K.I.K.O. replay + 5,000 iterations
 
 on:
   workflow_dispatch:
@@ -13,7 +13,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: erv-2000-iteration-training
+  group: erv-5000-ball-control-training
   cancel-in-progress: false
 
 jobs:
@@ -90,7 +90,7 @@ jobs:
             --input simulator/data/kiko_replay.hbr2.b64 \
             --output "$RUNNER_TEMP/kiko-replay-dataset.npz"
 
-      - name: Train from replay, then complete 2,000 PPO iterations
+      - name: Train from replay, then complete 5,000 PPO iterations
         env:
           ERV_GITHUB_TRAIN: "1"
           ERV_MAX_ITERATIONS: "5000"
@@ -132,7 +132,7 @@ jobs:
             echo "No new policy file change."
           else
             git add public/erv-policy.json
-            git commit -m "Publish replay-pretrained ERV policy after 2000 iterations"
+            git commit -m "Publish ball-control-pretrained ERV policy after 5000 iterations"
             git push origin HEAD:main
           fi
 
