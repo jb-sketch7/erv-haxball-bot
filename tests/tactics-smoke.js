@@ -126,3 +126,27 @@ assert.ok(Math.hypot(
   keeper2v2.target.y - keeper2v2.owner.future.y
 ) <= 58, "the 2v2 goalkeeper must shade the carrier from closer range");
 console.log("ERV 2v2 defensive-role regression passed: one presser, one goal-cover, close body pressure.");
+
+
+// Attacking-corner finishing must evaluate goal-mouth lanes and publish the
+// selected aim/probability instead of firing blindly toward the centre.
+const cornerFinish = decide(input({
+  mine: { x: 325, y: 150 },
+  ball: { x: 350, y: 150 },
+  ballVelocity: { x: 0, y: 0 },
+  players: [
+    { id: 2, team: 2, pos: { x: 405, y: 0 }, velocity: { x: 0, y: 0 } },
+    { id: 3, team: 2, pos: { x: 372, y: 80 }, velocity: { x: 0, y: 0 } }
+  ]
+}));
+assert.equal(cornerFinish.role, "shooting",
+  "a controlled ball in the attacking corner with a shot route should produce a finish");
+assert.equal(cornerFinish.prediction.cornerZone, true,
+  "the attacking corner must be recognised as a corner decision zone");
+assert.ok(["direct-shot", "bank-shot"].includes(cornerFinish.prediction.shotType),
+  "the selected finish must be a scored direct or wall-bank trajectory");
+assert.ok(Number.isFinite(cornerFinish.prediction.shotSuccessProbability),
+  "the shot evaluator must expose its estimated success score");
+assert.ok(cornerFinish.prediction.shotTarget,
+  "the shot evaluator must expose the actual goal-mouth target");
+console.log("ERV corner-finishing regression passed: shot lane, wall-bank candidate scoring and success estimate.");
