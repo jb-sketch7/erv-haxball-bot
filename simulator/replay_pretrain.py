@@ -96,6 +96,13 @@ def build_dataset(replay_path,output_path,target_session):
         json.dump(hbs,f,separators=(",",":"));stadium_path=f.name
     reds,blues=selected[1],selected[2]
     engine=TransitionEngine(1,len(reds),len(blues),step_limit=frames+1000,tick_skip=1,stadium=stadium_path)
+    physics_map_used=hbs.get("name","replay-custom-futsal")
+    if len(engine._walls)==0:
+        print("Replay custom map has no decoded ball-colliding wall segments; using bundled futsal-classic for state reconstruction.")
+        engine=TransitionEngine(1,len(reds),len(blues),step_limit=frames+1000,tick_skip=1,stadium="futsal-classic")
+        physics_map_used="futsal-classic (custom-map collision fallback)"
+    if len(engine._walls)==0:
+        raise RuntimeError("Futsal physics engine did not expose collision walls")
     engine.reset()
     engine.set_kick_rate_limit(int(room.get("kick_rate_min",2)),int(room.get("kick_rate_cost",0)),int(room.get("kick_rate_cap",1)))
     red_slots=np.flatnonzero(engine._teams[0]==RED);blue_slots=np.flatnonzero(engine._teams[0]==BLUE)
@@ -157,7 +164,7 @@ def build_dataset(replay_path,output_path,target_session):
     np.savez_compressed(output_path,observations=obs_array,actions=act_array)
     print(json.dumps({"replay_frames":frames,"input_events":len(inputs),"player":target.get("name"),
         "session":target_session,"team":target_team,"red_players":len(reds),"blue_players":len(blues),
-        "stadium":hbs.get("name"),"samples":len(obs_array),
+        "replay_stadium":hbs.get("name"),"physics_map_used":physics_map_used,"samples":len(obs_array),
         "kick_mode_counts":np.bincount(act_array[:,2],minlength=3).tolist(),"output":str(output_path)},indent=2))
 
 def main():
