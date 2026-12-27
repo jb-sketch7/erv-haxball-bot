@@ -322,9 +322,65 @@ class SkillTracker:
 skill_tracker = SkillTracker()
 
 
+class DuelTechniqueReward:
+    """1v1 shaping for controlled dribbling, evasive cuts and self-pass recovery."""
+    def __init__(self):
+        self.pending = None
+
+    def reset(self, state):
+        self.pending = None
+
+    def get_rewards(self, state, prev, terminated, truncated):
+        out = np.zeros((state.n_envs, state.n_players), dtype=np.float32)
+        if state.n_players != 2 or prev is None:
+            self.pending = None
+            return out
+        red = np.flatnonzero(state.team[0] == RED)
+        blue = np.flatnonzero(state.team[0] == BLUE)
+        if len(red) != 1 or len(blue) != 1:
+            return out
+        r, b = int(red[0]), int(blue[0])
+        ball_gap = np.linalg.norm(state.ball_pos - state.player_pos[:, r], axis=-1)
+        old_gap = np.linalg.norm(prev.ball_pos - prev.player_pos[:, r], axis=-1)
+        rival_gap = np.linalg.norm(state.player_pos[:, r] - state.player_pos[:, b], axis=-1)
+        old_rival_gap = np.linalg.norm(prev.player_pos[:, r] - prev.player_pos[:, b], axis=-1)
+        controlled = ball_gap < 34.0
+        threatened = (rival_gap < 125.0) & controlled
+        attack = state.goal_center(attacked=True) - state.ball_pos
+        attack_norm = np.maximum(np.linalg.norm(attack, axis=-1), 1e-6)
+        direction = attack / attack_norm[:, None]
+        ball_forward = np.sum(state.ball_vel * direction, axis=-1)
+        player_forward = np.sum(state.player_vel[:, r, :] * direction, axis=-1)
+        dribble_lane = (ball_gap > 9.0) & (ball_gap < 38.0)
+        out[:, r] += (controlled & dribble_lane).astype(np.float32) * np.clip(ball_forward / 5.0, 0.0, 0.035)
+        out[:, r] += (threatened & (rival_gap > old_rival_gap + 0.15)).astype(np.float32) * 0.025
+        lateral = np.abs(state.player_vel[:, r, 0] * direction[:, 1] - state.player_vel[:, r, 1] * direction[:, 0])
+        cutting = threatened & (lateral > 0.7) & (player_forward > -0.15)
+        out[:, r] += cutting.astype(np.float32) * 0.018
+        if self.pending is None or len(self.pending["age"]) != state.n_envs:
+            self.pending = {"active": np.zeros(state.n_envs, dtype=bool),
+                            "age": np.zeros(state.n_envs, dtype=np.int32),
+                            "start": np.zeros((state.n_envs, 2), dtype=np.float32)}
+        p = self.pending
+        p["age"][p["active"]] += 1
+        released = (old_gap < 32.0) & (ball_gap > 48.0) & (np.linalg.norm(state.ball_pos - prev.ball_pos, axis=-1) > 1.5)
+        p["active"][released] = True
+        p["age"][released] = 0
+        p["start"][released] = prev.ball_pos[released]
+        travel = np.linalg.norm(state.ball_pos - p["start"], axis=-1)
+        recovered = p["active"] & (ball_gap < 33.0) & (travel > 42.0) & (p["age"] <= 24)
+        out[recovered, r] += 0.16
+        expired = p["active"] & ((p["age"] > 24) | (rival_gap < ball_gap))
+        clear = recovered | expired | terminated | truncated
+        p["active"][clear] = False
+        p["age"][clear] = 0
+        return out
+
+
 FOCUS_STAGES = [
     ("control", [
         (skill_tracker, 0.0),
+        (DuelTechniqueReward(), 0.45),
         (TeamSpiritReward(CombinedReward(
             (TouchReward(), 1.0), (VelocityPlayerToBall(), 0.75),
             (AlignBallGoal(defense=0.35, offense=0.35), 0.35),
@@ -335,6 +391,7 @@ FOCUS_STAGES = [
     ]),
     ("attack", [
         (skill_tracker, 0.0),
+        (DuelTechniqueReward(), 0.35),
         (TeamSpiritReward(CombinedReward(
             (VelocityBallToGoal(), 1.8), (LiuDistanceBallToGoal(), 0.8),
             (GoalReward(), 5.0), (PowerShotReward(), 0.45),
@@ -358,6 +415,7 @@ FOCUS_STAGES = [
     ]),
     ("complete-play", [
         (skill_tracker, 0.0),
+        (DuelTechniqueReward(), 0.30),
         (TeamSpiritReward(CombinedReward(
             (VelocityPlayerToBall(), 0.8), (VelocityBallToGoal(), 1.0),
             (TouchReward(), 0.5), (GoalReward(), 5.0),
@@ -668,7 +726,8 @@ def train_loop() -> None:
     rng = np.random.default_rng(7)
 
     # Keep one shared 42-feature policy while rotating the actual match format.
-    formats = [(1, 1), (2, 2), (3, 3), (4, 4)]
+    # Master 1v1 first, then broaden the same policy to team formats.
+    formats = [(1, 1)] * 40 + [(2, 2), (3, 3), (4, 4)]
     format_focus = {
         1: ["duel-control", "finishing", "interception", "complete-play"],
         2: ["ball-control", "attack-support", "cover-and-intercept", "team-play"],
