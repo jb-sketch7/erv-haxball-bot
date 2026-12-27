@@ -149,3 +149,54 @@ assert.ok(Number.isFinite(cornerFinish.prediction.shotSuccessProbability),
 assert.ok(cornerFinish.prediction.shotTarget,
   "the shot evaluator must expose the actual goal-mouth target");
 console.log("ERV corner-finishing regression passed: shot lane, wall-bank candidate scoring and success estimate.");
+
+// Live neural observations must match HaxBallGym SharedObs world coordinates.
+// node-haxball positions are screen-down; HaxBallGym observations are world-up.
+// Test both teams so a vertical sign regression cannot silently poison inference.
+const fs = require("node:fs");
+const path = require("node:path");
+const controllerSource = fs.readFileSync(path.join(__dirname, "..", "index.js"), "utf8");
+const obsStart = controllerSource.indexOf("function buildNeuralObservation(");
+const obsEnd = controllerSource.indexOf("\\nfunction readFieldBounds(", obsStart);
+assert.ok(obsStart >= 0 && obsEnd > obsStart, "live neural observation function must remain available");
+const buildNeuralObservation = new Function(
+  "neuralPolicy",
+  "dist",
+  controllerSource.slice(obsStart, obsEnd) + "; return buildNeuralObservation;"
+)({ obs_dim: 42, pos_coef: [1 / 440, 1 / 187], goal_x: 370 },
+  (a, b) => Math.hypot(a.x - b.x, a.y - b.y));
+
+const redPlayers = [
+  { id: 1, team: 1, pos: { x: 100, y: 50 }, velocity: { x: 60, y: 30 } },
+  { id: 2, team: 1, pos: { x: 50, y: 20 }, velocity: { x: 0, y: 0 } },
+  { id: 3, team: 2, pos: { x: 140, y: 30 }, velocity: { x: 0, y: 0 } }
+];
+const redObs = buildNeuralObservation(
+  1, 1, redPlayers[0].pos, redPlayers[0].velocity,
+  { x: 120, y: 30 }, { x: 0, y: 0 }, redPlayers
+);
+const bluePlayers = redPlayers.map(p => ({ ...p, team: p.team === 1 ? 2 : 1 }));
+const blueObs = buildNeuralObservation(
+  2, 1, bluePlayers[0].pos, bluePlayers[0].velocity,
+  { x: 120, y: 30 }, { x: 0, y: 0 }, bluePlayers
+);
+const redExpected = [
+  100 / 440, -50 / 187, 0.1, -0.05,
+  20 / 440, 20 / 187, 0, 0,
+  270 / 440, 50 / 187, -470 / 440, 50 / 187
+];
+const blueExpected = [
+  -100 / 440, -50 / 187, -0.1, -0.05,
+  -20 / 440, 20 / 187, 0, 0,
+  470 / 440, 50 / 187, -270 / 440, 50 / 187
+];
+for (let i = 0; i < 12; i++) {
+  assert.ok(Math.abs(redObs[i] - redExpected[i]) < 1e-9,
+    `red SharedObs feature ${i} has the correct world-up sign`);
+  assert.ok(Math.abs(blueObs[i] - blueExpected[i]) < 1e-9,
+    `blue SharedObs feature ${i} has the correct mirrored x/world-up y`);
+}
+assert.equal(redObs.length, 42);
+assert.equal(blueObs.length, 42);
+console.log("ERV neural observation regression passed: 42 features match SharedObs coordinates for red and blue.");
+
