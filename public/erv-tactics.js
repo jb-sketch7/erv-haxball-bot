@@ -448,11 +448,14 @@
     };
 
     function chooseSupportSpot(supportRank) {
+      // Support lanes deliberately stay beside or behind the carrier.
+      // A forward run is used only when it is wide enough not to block the
+      // carrier's direct route to goal or the ball's shooting lane.
       const slots = [
-        { forward: 132, lateral: -0.76 },
-        { forward: 24, lateral: 0.94 },
-        { forward: -88, lateral: -0.98 },
-        { forward: -142, lateral: 0.98 }
+        { forward: 48, lateral: -1.08 },
+        { forward: -58, lateral: 1.08 },
+        { forward: 112, lateral: 1.12 },
+        { forward: -142, lateral: -1.08 }
       ];
       const slot = slots[Math.min(Math.max(0, supportRank - 1), slots.length - 1)];
       const lateralSide = ballSoon.y > activeBounds.halfY * 0.34 ? -1
@@ -480,14 +483,20 @@
           const q = predictPlayer(p,0.30);
           return dist(q,spot)>82 && dist(q,ballSoon)>48 && dist(q,spot)<245;
         }) ? 42 : 0;
-        const score = Math.min(opponentSpace, 180) * 0.92
-          + Math.min(teammateSpace, 220) * 1.12
-          + Math.min(forward, 145) * 0.30
+        const directGoalLaneGap = segmentDistance(spot, ballSoon, theirGoal);
+        const blocksGoalLane = directGoalLaneGap < 76;
+        const carrierDistance = dist(spot, ballSoon);
+        const usefulSupportRange = carrierDistance >= 72 && carrierDistance <= 245;
+        const score = Math.min(opponentSpace, 180) * 1.00
+          + Math.min(teammateSpace, 220) * 1.28
+          + Math.min(forward, 110) * 0.12
           + triangleBonus
-          + Math.min(carrierLane.minimum,105)*0.24
-          - (carrierLane.blocked ? 52 : 0)
-          - (teammateSpace < 92 ? (92 - teammateSpace) * 3.1 : 0)
-          + (opponentSpace > 105 && forward > 35 ? 24 : 0);
+          + Math.min(carrierLane.minimum,105)*0.30
+          - (carrierLane.blocked ? 82 : 0)
+          - (blocksGoalLane ? (76 - directGoalLaneGap) * 2.2 : 0)
+          - (!usefulSupportRange ? 65 : 0)
+          - (teammateSpace < 92 ? (92 - teammateSpace) * 3.8 : 0)
+          + (opponentSpace > 105 && forward > 35 && !blocksGoalLane ? 12 : 0);
         candidates.push({ spot, score });
       }
       candidates.sort((a,b) => b.score-a.score);
@@ -1104,9 +1113,33 @@
       }
       if (role === "shooting") prediction.shotTarget = aimPoint;
     } else if (teammateHasBall) {
-      target = chooseSupportSpot(rank);
-      role = "support-run";
-      reason = "desmarque coordinado: abrir triángulo de pase, ofrecer apoyo diagonal y atacar segundo palo si queda libre";
+      // If the carrier has played a pass toward us, receive it instead of
+      // continuing to run away into a support lane. Require a real forward
+      // ball trajectory and a reachable intercept before changing role.
+      const receiver = own.find(p => String(p.id) === String(selfId));
+      const incoming = chooseInterceptPoint(receiver, [0.05,0.09,0.14,0.20,0.28,0.38,0.52]);
+      const toSelf = unit(mine.x - ball.x, mine.y - ball.y);
+      const ballSpeed = Math.hypot(ballVelocity.x, ballVelocity.y);
+      const towardSelf = dot(ballVelocity, toSelf);
+      const receiverCanReach = incoming && incoming.time <= 0.52
+        && incoming.arrival <= incoming.time + 0.12
+        && incoming.rivalArrival > incoming.arrival + 0.035;
+      const receiveLane = incoming ? laneSafety(ball, incoming.point,
+        Math.max(0.08, incoming.time), opponents, ballAt) : null;
+      const clearReceive = receiverCanReach && receiveLane
+        && !receiveLane.blocked && receiveLane.minimum > 24
+        && ballSpeed > 72 && towardSelf > 38;
+      if (clearReceive) {
+        target = incoming.point;
+        role = "receiving-pass";
+        reason = "atacar la trayectoria del pase y ofrecer una recepción alcanzable, sin esquivar la pelota";
+        prediction.receivePoint = incoming.point;
+        prediction.receiveTime = Number(incoming.time.toFixed(2));
+      } else {
+        target = chooseSupportSpot(rank);
+        role = "support-run";
+        reason = "desmarque lateral: ofrecer línea de pase sin cruzarse delante del portador ni bloquear el remate";
+      }
       planCount = 7;
     } else if (theyHaveBall || opponentFirst) {
       if (own.length === 1) {
