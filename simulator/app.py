@@ -19,6 +19,7 @@ from haxballgym import (
     GoalReward, KickoffMutator, SharedObs, TimeoutCondition,
     TransitionEngine, VelocityBallToGoal, VelocityPlayerToBall,
 )
+from haxballgym.reward import CurriculumReward, TouchReward, LiuDistanceBallToGoal
 
 torch.set_num_threads(1)
 DEVICE = torch.device("cpu")
@@ -41,7 +42,7 @@ stop_event = threading.Event()
 worker: threading.Thread | None = None
 state_lock = threading.Lock()
 status: dict[str, Any] = {
-    "state": "idle", "iteration": 0, "best_score": None, "last_score": None,
+    "state": "idle", "iteration": 0, "focus": "control", "best_score": None, "last_score": None,
     "red_goals": 0, "blue_goals": 0, "message": "Ready",
     "physics": "HaxballGym Rust physics core", "team_size": "4v4 self-play",
     "policy": "42-feature shared-nearest; deployable to 1v1–4v4",
@@ -55,20 +56,41 @@ def update_status(**values: Any) -> None:
         status["updated_at"] = time.time()
 
 
+FOCUS_STAGES = [
+    ("control", [
+        (TouchReward(), 1.0),
+        (VelocityPlayerToBall(), 0.75),
+    ]),
+    ("attack", [
+        (VelocityBallToGoal(), 2.0),
+        (LiuDistanceBallToGoal(), 1.0),
+        (GoalReward(), 5.0),
+    ]),
+    ("defense", [
+        (VelocityPlayerToBall(), 1.5),
+        (TouchReward(), 1.0),
+        (GoalReward(), 5.0),
+    ]),
+    ("complete-play", [
+        (VelocityPlayerToBall(), 1.0),
+        (VelocityBallToGoal(), 1.0),
+        (TouchReward(), 0.5),
+        (GoalReward(), 5.0),
+    ]),
+]
+
+
 def make_env(n_envs: int, n_red: int = 4, n_blue: int = 4) -> Env:
     engine = TransitionEngine(
         n_envs, n_red, n_blue, step_limit=2400, tick_skip=TICK_SKIP, stadium="classic"
     )
     obs_builder = SharedObs(k_team=3, k_opp=3, pos_coef="auto")
+    curriculum = CurriculumReward(FOCUS_STAGES)
     return Env(
         engine=engine,
         obs_builder=obs_builder,
         action_parser=DiscreteAction(kick_values=2),
-        reward_fn=CombinedReward(
-            (VelocityPlayerToBall(), 1.0),
-            (VelocityBallToGoal(), 1.0),
-            (GoalReward(), 5.0),
-        ),
+        reward_fn=curriculum,
         termination_cond=GoalCondition(),
         truncation_cond=TimeoutCondition(2400),
         state_mutator=KickoffMutator(),
@@ -254,6 +276,14 @@ def train_loop() -> None:
 
     while not stop_event.is_set():
         iteration += 1
+        focus_index = (iteration - 1) % len(FOCUS_STAGES)
+        focus_name = FOCUS_STAGES[focus_index][0]
+        env.reward_fn.set_level(focus_index)
+        update_status(
+            iteration=iteration,
+            focus=focus_name,
+            message=f"4v4 self-play · focus: {focus_name} · rotating every PPO iteration",
+        )
         opponent.load_state_dict(pool[int(rng.integers(len(pool)))] if pool and rng.random() < 0.2 else {
             k: v.detach().clone() for k, v in model.state_dict().items()
         })
@@ -345,7 +375,7 @@ def train_loop() -> None:
             update_status(
                 iteration=iteration, best_score=best_net, last_score=net,
                 red_goals=red_goals, blue_goals=blue_goals,
-                message=f"Self-play 4v4 · {N_ENVS} parallel matches · {publish_message}",
+                message=f"Self-play 4v4 · focus: {focus_name} · {N_ENVS} parallel matches · {publish_message}",
             )
 
     # Always publish the best fully evaluated checkpoint on a manual stop.
