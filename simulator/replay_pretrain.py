@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reconstruct a K.I.K.O. HBR2 replay into HaxBallGym observation/action pairs."""
 from __future__ import annotations
-import argparse, base64, json, os, tempfile
+import argparse, base64, hashlib, json, os, tempfile
 from collections import Counter, defaultdict
 from pathlib import Path
 import numpy as np
@@ -57,6 +57,9 @@ def stadium_hbs(stadium, physics):
 def read_replay(path):
     raw=path.read_bytes()
     if raw[:4]!=b"HBR2":raw=base64.b64decode(raw)
+    digest=hashlib.sha256(raw).hexdigest()
+    if digest!="fa2839350c45197d1114e90ece56b82db5ab1c3fd2ef96415fae64bd9481eff4":
+        raise ValueError(f"Replay archive checksum mismatch: {digest}")
     body,version,frames=decode_container(raw)
     if version!=3:raise ValueError(f"Unsupported HBR2 version {version}")
     parsed=parse_replay(body)
