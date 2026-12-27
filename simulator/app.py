@@ -48,7 +48,7 @@ state_lock = threading.Lock()
 status: dict[str, Any] = {
     "state": "idle", "iteration": 0, "focus": "control", "format": "4v4", "best_score": None, "last_score": None,
     "red_goals": 0, "blue_goals": 0, "message": "Ready",
-    "physics": "HaxballGym Rust physics core", "team_size": "4v4 self-play",
+    "physics": "HaxballGym Rust physics core", "team_size": "1v1–4v4 self-play",
     "policy": "42-feature shared-nearest; deployable to 1v1–4v4",
     "started_at": None, "updated_at": time.time(),
 }
@@ -636,7 +636,7 @@ def start_training(x_erv_control_token: str | None = Header(default=None)):
 
 def run_guarded() -> None:
     try:
-        update_status(state="running", message="Building the 4v4 HaxBall physics environments")
+        update_status(state="running", message="Building rotating 1v1–4v4 HaxBall physics environments")
         train_loop()
     except Exception as exc:
         update_status(state="error", message=f"{type(exc).__name__}: {exc}")
