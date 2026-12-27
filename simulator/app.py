@@ -520,9 +520,11 @@ class ERVTacticalScenarioMutator(ScenarioMutator):
 
 
 
+# Only classic-family layouts plus the available futsal layout.
+# Rounded and hockey geometries are intentionally excluded from training.
 STADIUMS = (
-    "classic", "small", "big", "rounded",
-    "hockey", "big-hockey", "huge", "futsal-classic",
+    "classic", "easy", "small", "big", "big-easy", "huge",
+    "futsal-classic",
 )
 
 
