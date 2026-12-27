@@ -42,7 +42,7 @@ stop_event = threading.Event()
 worker: threading.Thread | None = None
 state_lock = threading.Lock()
 status: dict[str, Any] = {
-    "state": "idle", "iteration": 0, "focus": "control", "best_score": None, "last_score": None,
+    "state": "idle", "iteration": 0, "focus": "control", "format": "4v4", "best_score": None, "last_score": None,
     "red_goals": 0, "blue_goals": 0, "message": "Ready",
     "physics": "HaxballGym Rust physics core", "team_size": "4v4 self-play",
     "policy": "42-feature shared-nearest; deployable to 1v1–4v4",
@@ -237,9 +237,19 @@ def train_loop() -> None:
     global worker
     torch.manual_seed(7)
     rng = np.random.default_rng(7)
-    env = make_env(N_ENVS, 4, 4)
-    obs = env.reset()
-    obs_dim = env.obs_dim
+
+    # Keep one shared 42-feature policy while rotating the actual match format.
+    formats = [(1, 1), (2, 2), (3, 3), (4, 4)]
+    format_focus = {
+        1: ["duel-control", "finishing", "interception", "complete-play"],
+        2: ["ball-control", "attack-support", "cover-and-intercept", "team-play"],
+        3: ["ball-control", "attacking-shape", "defensive-shape", "team-play"],
+        4: ["ball-control", "attacking-shape", "defensive-shape", "team-play"],
+    }
+
+    seed_env = make_env(N_ENVS, 4, 4)
+    seed_obs = seed_env.reset()
+    obs_dim = seed_env.obs_dim
     if obs_dim != 42:
         raise RuntimeError(f"Expected 42 shared-nearest features, got {obs_dim}")
 
@@ -247,51 +257,64 @@ def train_loop() -> None:
     seeded = load_seed_policy(model)
     opponent = Policy(obs_dim).to(DEVICE)
     optimizer = torch.optim.Adam(model.parameters(), lr=LR)
-    teams = env.engine._teams.reshape(-1)
-    red_idx = np.flatnonzero(teams == RED)
-    blue_idx = np.flatnonzero(teams == BLUE)
-    red_t = torch.as_tensor(red_idx, dtype=torch.long)
-    blue_t = torch.as_tensor(blue_idx, dtype=torch.long)
-    batch_players = len(red_idx)
 
     best_net = -10**9
     best_state = copy.deepcopy(model.state_dict())
-    initial = export_policy(model, env, 0)
     try:
-        push_policy(initial)
+        push_policy(export_policy(model, seed_env, 0))
         update_status(message="Seeded from the saved ERV policy" if seeded else "Initial policy published; training from fresh weights")
     except Exception as exc:
         update_status(message=f"Training started; initial policy upload pending: {exc}")
 
-    S = {
-        "obs": torch.zeros(ROLLOUT, batch_players, obs_dim),
-        "bins": torch.zeros(ROLLOUT, batch_players, 3, dtype=torch.long),
-        "logp": torch.zeros(ROLLOUT, batch_players),
-        "value": torch.zeros(ROLLOUT, batch_players),
-        "reward": torch.zeros(ROLLOUT, batch_players),
-        "done": torch.zeros(ROLLOUT, batch_players),
-    }
     pool: list[dict[str, torch.Tensor]] = []
     iteration = 0
+    env = seed_env
 
     while not stop_event.is_set():
         iteration += 1
+        n_red, n_blue = formats[(iteration - 1) % len(formats)]
+        n_players = n_red + n_blue
         focus_index = (iteration - 1) % len(FOCUS_STAGES)
-        focus_name = FOCUS_STAGES[focus_index][0]
+        focus_name = format_focus[n_red][focus_index]
+
+        # A fresh match batch per iteration guarantees that the format changes
+        # instead of merely changing a label in the dashboard.
+        env = make_env(N_ENVS, n_red, n_blue)
+        obs = env.reset()
         env.reward_fn.set_level(focus_index)
+
+        teams = env.engine._teams.reshape(-1)
+        red_idx = np.flatnonzero(teams == RED)
+        blue_idx = np.flatnonzero(teams == BLUE)
+        red_t = torch.as_tensor(red_idx, dtype=torch.long)
+        blue_t = torch.as_tensor(blue_idx, dtype=torch.long)
+        batch_players = len(red_idx)
+
         update_status(
             iteration=iteration,
             focus=focus_name,
-            message=f"4v4 self-play · focus: {focus_name} · rotating every PPO iteration",
+            format=f"{n_red}v{n_blue}",
+            message=f"{n_red}v{n_blue} self-play · focus: {focus_name} · rotating each iteration",
         )
-        opponent.load_state_dict(pool[int(rng.integers(len(pool)))] if pool and rng.random() < 0.2 else {
-            k: v.detach().clone() for k, v in model.state_dict().items()
-        })
+
+        opponent.load_state_dict(
+            pool[int(rng.integers(len(pool)))] if pool and rng.random() < 0.2
+            else {k: v.detach().clone() for k, v in model.state_dict().items()}
+        )
+
+        S = {
+            "obs": torch.zeros(ROLLOUT, batch_players, obs_dim),
+            "bins": torch.zeros(ROLLOUT, batch_players, 3, dtype=torch.long),
+            "logp": torch.zeros(ROLLOUT, batch_players),
+            "value": torch.zeros(ROLLOUT, batch_players),
+            "reward": torch.zeros(ROLLOUT, batch_players),
+            "done": torch.zeros(ROLLOUT, batch_players),
+        }
 
         for t in range(ROLLOUT):
             if stop_event.is_set():
                 break
-            flat = obs.reshape(N_ENVS * 8, obs_dim)
+            flat = obs.reshape(N_ENVS * n_players, obs_dim)
             tensor_obs = torch.as_tensor(flat, dtype=torch.float32, device=DEVICE)
             with torch.no_grad():
                 bins, logp, value = model.act(tensor_obs[red_t])
@@ -301,19 +324,19 @@ def train_loop() -> None:
             S["logp"][t] = logp.cpu()
             S["value"][t] = value.cpu()
 
-            acts = np.zeros((N_ENVS * 8, 3), dtype=np.int64)
+            acts = np.zeros((N_ENVS * n_players, 3), dtype=np.int64)
             acts[red_idx] = bins.cpu().numpy()
             acts[blue_idx] = opponent_bins.cpu().numpy()
-            obs, rewards, terminated, truncated = env.step(acts.reshape(N_ENVS, 8, 3))
+            obs, rewards, terminated, truncated = env.step(acts.reshape(N_ENVS, n_players, 3))
             S["reward"][t] = torch.as_tensor(rewards.reshape(-1)[red_idx], dtype=torch.float32)
-            dones = np.repeat((terminated | truncated).astype(np.float32), 8)[red_idx]
+            dones = np.repeat((terminated | truncated).astype(np.float32), n_players)[red_idx]
             S["done"][t] = torch.as_tensor(dones, dtype=torch.float32)
 
         if stop_event.is_set():
             break
 
         with torch.no_grad():
-            flat = obs.reshape(N_ENVS * 8, obs_dim)
+            flat = obs.reshape(N_ENVS * n_players, obs_dim)
             last_value = model(torch.as_tensor(flat, dtype=torch.float32)[red_t])[3].cpu()
 
         advantages = torch.zeros_like(S["reward"])
@@ -337,8 +360,8 @@ def train_loop() -> None:
 
         for _ in range(EPOCHS):
             rng.shuffle(indices)
-            for start in range(0, len(indices), mb):
-                idx = torch.as_tensor(indices[start:start + mb], dtype=torch.long)
+            for batch_start in range(0, len(indices), mb):
+                idx = torch.as_tensor(indices[batch_start:batch_start + mb], dtype=torch.long)
                 logp, entropy, value = model.evaluate(batch_obs[idx], batch_bins[idx])
                 ratio = (logp - old_logp[idx]).exp()
                 policy_loss = -torch.minimum(
@@ -352,20 +375,17 @@ def train_loop() -> None:
                 nn.utils.clip_grad_norm_(model.parameters(), 0.5)
                 optimizer.step()
 
-        update_status(iteration=iteration)
         if iteration % 10 == 0:
             red_goals, blue_goals = evaluate(model)
             net = red_goals - blue_goals
-            improved = net >= best_net
             publish_message = "best policy retained"
-            if improved:
+            if net >= best_net:
                 best_net = net
                 best_state = copy.deepcopy(model.state_dict())
                 best_model = Policy(obs_dim).to(DEVICE)
                 best_model.load_state_dict(best_state)
-                policy = export_policy(best_model, env, iteration)
                 try:
-                    push_policy(policy)
+                    push_policy(export_policy(best_model, seed_env, iteration))
                     publish_message = "new best policy published to Neon"
                 except Exception as exc:
                     publish_message = f"best policy retained locally; upload retry on STOP: {exc}"
@@ -375,14 +395,15 @@ def train_loop() -> None:
             update_status(
                 iteration=iteration, best_score=best_net, last_score=net,
                 red_goals=red_goals, blue_goals=blue_goals,
-                message=f"Self-play 4v4 · focus: {focus_name} · {N_ENVS} parallel matches · {publish_message}",
+                format=f"{n_red}v{n_blue}", focus=focus_name,
+                message=f"Training {n_red}v{n_blue} · focus: {focus_name} · {N_ENVS} parallel matches · {publish_message}",
             )
 
     # Always publish the best fully evaluated checkpoint on a manual stop.
     final_model = Policy(obs_dim).to(DEVICE)
     final_model.load_state_dict(best_state)
     try:
-        push_policy(export_policy(final_model, env, iteration))
+        push_policy(export_policy(final_model, seed_env, iteration))
     except Exception as exc:
         update_status(message=f"Stopped; policy upload failed: {exc}")
     update_status(state="stopped", message="Training stopped. Normal matches remain read-only.", iteration=iteration)
