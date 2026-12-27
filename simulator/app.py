@@ -770,6 +770,12 @@ def export_policy(
 def push_policy(policy: dict[str, Any]) -> None:
     if policy.get("deployment_gate_passed") is not True or not policy.get("evaluation"):
         raise RuntimeError("Refusing to publish a policy without a passing cross-format evaluation.")
+    if GITHUB_TRAIN:
+        out = Path("public/erv-policy.json")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(policy, separators=(",", ":")))
+        update_status(message=f"Approved {policy.get('name', 'ERV')} policy written for automatic bot deployment.")
+        return
     if not PUSH_TOKEN:
         raise RuntimeError("ERV_SIM_PUSH_TOKEN is not configured")
     payload = json.dumps({"policy": policy}, separators=(",", ":")).encode("utf-8")
@@ -803,7 +809,7 @@ def evaluate(
     try:
         for n_red, n_blue in ((1, 1), (2, 2), (3, 3), (4, 4)):
             n_players = n_red + n_blue
-            maps = STADIUMS if (n_red, n_blue) == (1, 1) else ("classic",)
+            maps = STADIUMS
             map_nets: dict[str, int] = {}
             total_candidate = total_opponent = 0
             for stadium in maps:
