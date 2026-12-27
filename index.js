@@ -255,19 +255,10 @@ function point(d,includeExtrapolated=true){if(!d)return null;const sources=inclu
 function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
 function direction(dx,dy){const l=Math.hypot(dx,dy);if(l<8)return{x:0,y:0};dx/=l;dy/=l;return{x:dx>.25?1:dx<-.25?-1:0,y:dy>.25?1:dy<-.25?-1:0}}
 function steerDirection(target,mine,velocity){
- // Fast target steering: keep directional input decisive during normal runs.
- // Only counter-steer at very close range to avoid passing the ball/target.
- const dx=target.x-mine.x,dy=target.y-mine.y;
- const speedX=Number(velocity?.x)||0,speedY=Number(velocity?.y)||0;
- const distance=Math.hypot(dx,dy);
- if(!Number.isFinite(distance)||distance<0.001)return{x:0,y:0};
- const axis=delta=>Math.abs(delta)<2?0:(delta>0?1:-1);
- let x=axis(dx),y=axis(dy);
- if(distance<18){
-  if(Math.abs(speedX)>32)x=speedX>0?-1:1;
-  if(Math.abs(speedY)>32)y=speedY>0?-1:1;
- }
- return{x,y};
+ return window.ERVTactics?.steer
+  ? window.ERVTactics.steer(target,mine,velocity)
+  : {x:Math.abs(target.x-mine.x)<3?0:Math.sign(target.x-mine.x),
+     y:Math.abs(target.y-mine.y)<3?0:Math.sign(target.y-mine.y)};
 }
 function keys(x,y,k){return(x<0?4:0)|(x>0?8:0)|(y<0?1:0)|(y>0?2:0)|(k?16:0)}
 
