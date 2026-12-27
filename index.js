@@ -496,7 +496,7 @@ function think(r){
     }
    }catch(error){console.warn('ERV Vitor planner fallback:',error)}
   }
-  // The PPO network remains experimental and does not control live actions.
+  // A gate-approved HaxBallGym policy may refine aligned support runs only;\n  // ERV Tactics still owns possession, passes, shots, corner plays and defense.
   neuralLastAction={dx:0,dy:0,kick:false,valid:false};
   const tacticalMove=steerDirection(decision.target,mine,velocities.get(r.currentPlayerId)||{x:0,y:0});
   let learnedSupportMove=null;
