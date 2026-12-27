@@ -207,6 +207,43 @@ class ControlledReleaseReward:
         return out
 
 
+class BallRetentionReward:
+    """Shape close control and quick recovery after the ball gets away.
+
+    Rewards the nearest teammate for improving its distance to the ball, with a
+    small sustained-control bonus inside a realistic touch radius. The potential
+    difference is bounded so this does not overpower passing or shooting rewards.
+    """
+    def reset(self, state):
+        pass
+
+    def get_rewards(self, state, prev, terminated, truncated):
+        out = np.zeros((state.n_envs, state.n_players), dtype=np.float32)
+        if prev is None:
+            return out
+        now = np.linalg.norm(state.ball_pos[:, None, :] - state.player_pos, axis=-1)
+        before = np.linalg.norm(prev.ball_pos[:, None, :] - prev.player_pos, axis=-1)
+        same = state.team[:, :, None] == state.team[:, None, :]
+        rows = np.arange(state.n_envs)
+        for team in (RED, BLUE):
+            team_mask = state.team == team
+            distances = np.where(team_mask, now, np.inf)
+            old_distances = np.where(prev.team == team, before, np.inf)
+            nearest = distances.argmin(axis=1)
+            old_nearest = old_distances.argmin(axis=1)
+            current_gap = distances[rows, nearest]
+            previous_gap = old_distances[rows, old_nearest]
+            # Potential-based shaping: approach a loose ball, then keep it within
+            # touch range. Clipping prevents one unusual bounce dominating PPO.
+            old_potential = np.exp(-previous_gap / 72.0)
+            new_potential = np.exp(-current_gap / 72.0)
+            approach = np.clip(new_potential - old_potential, -0.12, 0.12)
+            controlled = (current_gap >= 9.0) & (current_gap <= 34.0)
+            reward = 0.28 * approach + controlled.astype(np.float32) * 0.012
+            out[rows, nearest] += reward.astype(np.float32)
+        return out
+
+
 class CornerAttackReward:
     """Reward the carrier for controlled forward/inward movement from an attacking corner."""
     def reset(self, state):
@@ -390,6 +427,7 @@ FOCUS_STAGES = [
         (DuelTechniqueReward(), 0.45),
         (TeamSpiritReward(CombinedReward(
             (TouchReward(), 1.0), (VelocityPlayerToBall(), 0.75),
+            (BallRetentionReward(), 0.55),
             (AlignBallGoal(defense=0.35, offense=0.35), 0.35),
         ), selflessness=0.35), 1.0),
         (CrowdingPenalty(crowd_dist=95.0), 0.10),
@@ -425,7 +463,8 @@ FOCUS_STAGES = [
         (DuelTechniqueReward(), 0.30),
         (TeamSpiritReward(CombinedReward(
             (VelocityPlayerToBall(), 0.8), (VelocityBallToGoal(), 1.0),
-            (TouchReward(), 0.5), (GoalReward(), 5.0),
+            (TouchReward(), 0.5), (BallRetentionReward(), 0.35),
+            (GoalReward(), 5.0),
             (PowerShotReward(), 0.30), (BreakawayReward(), 0.25),
             (AlignBallGoal(), 0.25),
         ), selflessness=0.70), 1.0),
