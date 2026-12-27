@@ -520,9 +520,18 @@ class ERVTacticalScenarioMutator(ScenarioMutator):
 
 
 
-def make_env(n_envs: int, n_red: int = 4, n_blue: int = 4) -> Env:
+STADIUMS = (
+    "classic", "small", "big", "rounded",
+    "hockey", "big-hockey", "huge", "futsal-classic",
+)
+
+
+def make_env(
+    n_envs: int, n_red: int = 4, n_blue: int = 4,
+    stadium: str = "classic",
+) -> Env:
     engine = TransitionEngine(
-        n_envs, n_red, n_blue, step_limit=2400, tick_skip=TICK_SKIP, stadium="classic"
+        n_envs, n_red, n_blue, step_limit=2400, tick_skip=TICK_SKIP, stadium=stadium
     )
     obs_builder = SharedObs(k_team=3, k_opp=3, pos_coef="auto")
     curriculum = CurriculumReward([terms for _, terms in FOCUS_STAGES])
@@ -680,54 +689,66 @@ def chase_actions(state, blue_slots: np.ndarray, n_envs: int) -> np.ndarray:
 @torch.no_grad()
 def evaluate(
     model: Policy, opponent: Policy, n_envs: int = 8, decisions: int = 360
-) -> dict[str, dict[str, int]]:
-    """Compare a candidate with a frozen previous policy, swapping sides in every format."""
+) -> dict[str, dict[str, Any]]:
+    """Compare against the frozen incumbent. Test 1v1 on every map and all team formats."""
     was_enabled = skill_tracker.enabled
     skill_tracker.enabled = False
-    metrics: dict[str, dict[str, int]] = {}
+    metrics: dict[str, dict[str, Any]] = {}
     try:
         for n_red, n_blue in ((1, 1), (2, 2), (3, 3), (4, 4)):
             n_players = n_red + n_blue
-            candidate_goals = opponent_goals = 0
-            for candidate_team in (RED, BLUE):
-                env = make_env(n_envs, n_red, n_blue)
-                obs = env.reset()
-                env.reward_fn.set_level(len(FOCUS_STAGES) - 1)
-                teams = env.engine._teams.reshape(-1)
-                red_idx = np.flatnonzero(teams == RED)
-                blue_idx = np.flatnonzero(teams == BLUE)
-                candidate_idx = red_idx if candidate_team == RED else blue_idx
-                opponent_idx = blue_idx if candidate_team == RED else red_idx
-                conceded_by_opponent = BLUE if candidate_team == RED else RED
-                for _ in range(decisions):
-                    flat = obs.reshape(n_envs * n_players, 42)
-                    tensor = torch.as_tensor(flat, dtype=torch.float32, device=DEVICE)
-                    candidate_actions = model.deterministic(tensor[candidate_idx])
-                    opponent_actions = opponent.deterministic(tensor[opponent_idx])
-                    actions = np.zeros((n_envs * n_players, 3), dtype=np.int64)
-                    actions[candidate_idx] = candidate_actions
-                    actions[opponent_idx] = opponent_actions
-                    obs, _, _, _ = env.step(actions.reshape(n_envs, n_players, 3))
-                    scored = env.prev_state.scored
-                    candidate_goals += int(np.count_nonzero(scored == conceded_by_opponent))
-                    opponent_goals += int(np.count_nonzero(scored == candidate_team))
-            metrics[f"{n_red}v{n_blue}"] = {
-                "candidate_goals": candidate_goals,
-                "opponent_goals": opponent_goals,
-                "net": candidate_goals - opponent_goals,
+            maps = STADIUMS if (n_red, n_blue) == (1, 1) else ("classic",)
+            map_nets: dict[str, int] = {}
+            total_candidate = total_opponent = 0
+            for stadium in maps:
+                candidate_goals = opponent_goals = 0
+                for candidate_team in (RED, BLUE):
+                    env = make_env(n_envs, n_red, n_blue, stadium=stadium)
+                    obs = env.reset()
+                    env.reward_fn.set_level(len(FOCUS_STAGES) - 1)
+                    teams = env.engine._teams.reshape(-1)
+                    red_idx = np.flatnonzero(teams == RED)
+                    blue_idx = np.flatnonzero(teams == BLUE)
+                    candidate_idx = red_idx if candidate_team == RED else blue_idx
+                    opponent_idx = blue_idx if candidate_team == RED else red_idx
+                    conceded_by_opponent = BLUE if candidate_team == RED else RED
+                    for _ in range(decisions):
+                        flat = obs.reshape(n_envs * n_players, 42)
+                        tensor = torch.as_tensor(flat, dtype=torch.float32, device=DEVICE)
+                        candidate_actions = model.deterministic(tensor[candidate_idx])
+                        opponent_actions = opponent.deterministic(tensor[opponent_idx])
+                        actions = np.zeros((n_envs * n_players, 3), dtype=np.int64)
+                        actions[candidate_idx] = candidate_actions
+                        actions[opponent_idx] = opponent_actions
+                        obs, _, _, _ = env.step(actions.reshape(n_envs, n_players, 3))
+                        scored = env.prev_state.scored
+                        candidate_goals += int(np.count_nonzero(scored == conceded_by_opponent))
+                        opponent_goals += int(np.count_nonzero(scored == candidate_team))
+                total_candidate += candidate_goals
+                total_opponent += opponent_goals
+                map_nets[stadium] = candidate_goals - opponent_goals
+            row: dict[str, Any] = {
+                "candidate_goals": total_candidate,
+                "opponent_goals": total_opponent,
+                "net": total_candidate - total_opponent,
             }
+            if (n_red, n_blue) == (1, 1):
+                row["map_nets"] = map_nets
+                row["map_floor_net"] = min(map_nets.values())
+            metrics[f"{n_red}v{n_blue}"] = row
     finally:
         skill_tracker.enabled = was_enabled
     return metrics
 
 
-def evaluation_rank(results: dict[str, dict[str, int]] | None) -> tuple[int, int, int, int, int]:
+def evaluation_rank(results: dict[str, dict[str, Any]] | None) -> tuple[int, ...]:
     """Rank validated checkpoints by total H2H first, then prioritize 1v1."""
     if not results:
         return (0, 0, 0, 0, 0)
     keys = ("1v1", "2v2", "3v3", "4v4")
     values = tuple(int(results.get(key, {}).get("net", -10**9)) for key in keys)
-    return (sum(values), *values)
+    map_floor = int(results.get("1v1", {}).get("map_floor_net", -10**9))
+    return (sum(values), values[0], map_floor, *values[1:])
 
 
 def evaluation_passes_gate(results: dict[str, dict[str, int]]) -> bool:
@@ -737,7 +758,8 @@ def evaluation_passes_gate(results: dict[str, dict[str, int]]) -> bool:
         scores = [int(results[key]["net"]) for key in keys]
     except (KeyError, TypeError, ValueError):
         return False
-    return min(scores) >= -2 and scores[0] >= 0 and sum(scores) >= 4
+    map_floor = int(results["1v1"].get("map_floor_net", -10**9))
+    return min(scores) >= -2 and scores[0] >= 0 and map_floor >= -2 and sum(scores) >= 4
 
 
 def train_loop() -> None:
@@ -798,7 +820,10 @@ def train_loop() -> None:
 
         # A fresh match batch per iteration guarantees that the format changes
         # instead of merely changing a label in the dashboard.
-        env = make_env(N_ENVS, n_red, n_blue)
+        # Rotate real physics maps throughout the curriculum. The first 160
+        # iterations are dedicated to 1v1 (40 complete focus cycles).
+        stadium = STADIUMS[(iteration - 1) % len(STADIUMS)]
+        env = make_env(N_ENVS, n_red, n_blue, stadium=stadium)
         obs = env.reset()
         env.reward_fn.set_level(focus_index)
 
@@ -815,7 +840,7 @@ def train_loop() -> None:
             format=f"{n_red}v{n_blue}",
             skill_scores=dict(skill_tracker.scores),
             weakest_skill=weakest_skill,
-            message=f"{n_red}v{n_blue} self-play · focus: {focus_name} · weakest skill: {weakest_skill}",
+            message=f"{n_red}v{n_blue} self-play · map: {stadium} · focus: {focus_name} · weakest skill: {weakest_skill}",
         )
 
         opponent.load_state_dict(
