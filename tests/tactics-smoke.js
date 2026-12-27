@@ -1,0 +1,48 @@
+const assert = require("node:assert/strict");
+const { decide } = require("../public/erv-tactics.js");
+
+function input({ mine, ball, ballVelocity, players }) {
+  return {
+    team: 1,
+    selfId: 1,
+    mine,
+    mineVelocity: { x: 0, y: 0 },
+    ball,
+    ballVelocity,
+    ballPhysics: { kickStrength: 5, damping: 0.99 },
+    fieldBounds: { halfX: 420, halfY: 187, goalHalf: 43 },
+    ballPredictions: [],
+    players
+  };
+}
+
+const support = decide(input({
+  mine: { x: 140, y: 70 },
+  ball: { x: 90, y: 0 },
+  ballVelocity: { x: 0, y: 0 },
+  players: [
+    { id: 2, team: 1, pos: { x: 82, y: 0 }, velocity: { x: 0, y: 0 } },
+    { id: 3, team: 2, pos: { x: 250, y: 100 }, velocity: { x: 0, y: 0 } },
+    { id: 4, team: 2, pos: { x: 300, y: -100 }, velocity: { x: 0, y: 0 } }
+  ]
+}));
+assert.equal(support.role, "support-run", "stationary teammate possession should create a support run");
+assert.ok(Math.hypot(support.target.x - 90, support.target.y) > 70,
+  "supporter must not crowd the ball carrier");
+const laneGap = Math.abs(support.target.y);
+assert.ok(laneGap > 35, "supporter must offer a lateral passing lane instead of standing in front of the carrier");
+
+const receive = decide(input({
+  mine: { x: 150, y: 0 },
+  ball: { x: 0, y: 0 },
+  ballVelocity: { x: 180, y: 0 },
+  players: [
+    { id: 2, team: 1, pos: { x: -15, y: 0 }, velocity: { x: 0, y: 0 } },
+    { id: 3, team: 2, pos: { x: 300, y: 110 }, velocity: { x: 0, y: 0 } },
+    { id: 4, team: 2, pos: { x: 330, y: -110 }, velocity: { x: 0, y: 0 } }
+  ]
+}));
+assert.equal(receive.role, "receiving-pass",
+  "a reachable pass aimed toward ERV must be intercepted rather than dodged");
+assert.ok(receive.prediction.receivePoint, "receiving decision must expose an intercept point");
+console.log("ERV tactics smoke test passed: non-blocking support and incoming-pass reception.");
