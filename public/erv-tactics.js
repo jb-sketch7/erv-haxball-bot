@@ -1470,7 +1470,11 @@
     const vy = clamp(Number(velocity.y) || 0, -650, 650) / TICKS_PER_SECOND;
     const axis = (delta, speed) => {
       const gap = Math.abs(delta);
-      if (gap < 2.5 && Math.abs(speed) < 0.18) return 0;
+      // At the target, actively cancel leftover momentum on that axis.
+      if (gap < 2.5) {
+        if (Math.abs(speed) < 0.18) return 0;
+        return speed > 0 ? -1 : 1;
+      }
       const movingToward = delta * speed > 0;
       // Brake only when nearly at the target and momentum is still significant.
       if (movingToward && gap < 9 && Math.abs(speed) > 0.32) {
