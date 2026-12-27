@@ -309,9 +309,25 @@ function neuralAction(obs){
  const kick=argmax(linearLayer(h,neuralPolicy.head_k));
  return {dx:argmax(linearLayer(h,neuralPolicy.head_x))-1,dy:argmax(linearLayer(h,neuralPolicy.head_y))-1,kickMode:kick,kick:kick>=1};
 }
-function buildNeuralObservation(team,selfId,mine,mineVelocity,ball,ballVelocity,players){
- const sx=team===1?1:-1,px=Number(neuralPolicy.pos_coef?.[0])||1/440,py=Number(neuralPolicy.pos_coef?.[1])||1/187;
- const goalX=Number(neuralPolicy.goal_x)||370,targetX=sx*goalX;
+function readNeuralGeometry(r){
+ const bounds=readFieldBounds(r),candidates=[];
+ for(const get of [()=>r?.getStadium?.(),()=>r?.getCurrentStadium?.(),()=>r?.stadium,()=>r?.state?.stadium,()=>r?.state?.gameState?.stadium]){
+  try{const stadium=get();if(stadium&&typeof stadium==='object')candidates.push(stadium)}catch(_){}
+ }
+ for(const stadium of candidates){
+  const halfX=Number(stadium.width),halfY=Number(stadium.height);
+  if(Number.isFinite(halfX)&&halfX>=150&&Number.isFinite(halfY)&&halfY>=75){
+   return{halfX,halfY,goalX:bounds.halfX};
+  }
+ }
+ return{halfX:bounds.halfX,halfY:bounds.halfY,goalX:bounds.halfX};
+}
+function buildNeuralObservation(team,selfId,mine,mineVelocity,ball,ballVelocity,players,geometry){
+ const sx=team===1?1:-1;
+ // Same map-relative normalization used by SharedObs(pos_coef="auto").
+ const halfX=Number(geometry?.halfX)||420,halfY=Number(geometry?.halfY)||187;
+ const px=1/(halfX*1.1),py=1/(halfY*1.1);
+ const goalX=Number(geometry?.goalX)||Number(neuralPolicy.goal_x)||370,targetX=sx*goalX;
  // HaxBall live coordinates are screen-down; HaxBallGym uses world-up.
  const velocity=v=>({x:(Number(v?.x)||0)/60*0.1,y:-(Number(v?.y)||0)/60*0.1});
  const selfV=velocity(mineVelocity),ballV=velocity(ballVelocity);
@@ -508,7 +524,7 @@ function think(r){
     try{
       const learned=neuralAction(buildNeuralObservation(
         team,r.currentPlayerId,mine,velocities.get(r.currentPlayerId)||{x:0,y:0},
-        ball,ballV,tacticalPlayers
+        ball,ballV,tacticalPlayers,readNeuralGeometry(r)
       ));
       const mirrorX=team===1?1:-1;
       const candidate={x:learned.dx*mirrorX,y:-learned.dy};
@@ -559,7 +575,7 @@ function think(r){
   }
   return;
  }
- const attack=team===1?1:-1,goal={x:attack*(Number(neuralPolicy?.goal_x)||430),y:0},horizon=0.34;
+ const attack=team===1?1:-1,goal={x:attack*readNeuralGeometry(r).goalX,y:0},horizon=0.34;
  const predict=(p,v,t=horizon)=>({x:p.x+v.x*t,y:p.y+v.y*t});
  const predictedBall=predict(ball,ballV),mates=[],opps=[];
  for(const p of players){if(!p?.disc||p.id===r.currentPlayerId)continue;const pos=point(p.disc,false);if(!pos)continue;const v=velocities.get(p.id)||{x:0,y:0},future=predict(pos,v);const item={id:p.id,pos,future,velocity:v,distBall:dist(future,predictedBall)};if(teamId(p)===team)mates.push(item);else if(teamId(p)===opponentTeam)opps.push(item)}
