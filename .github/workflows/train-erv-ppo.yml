@@ -1,4 +1,4 @@
-name: Train ERV ball control from K.I.K.O. replay + 5,000 iterations
+name: Train ERV tryhard curriculum from K.I.K.O. replay + 20,000 more iterations
 
 on:
   workflow_dispatch:
@@ -13,7 +13,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: erv-5000-ball-control-training
+  group: erv-20000-adaptive-tryhard-training
   cancel-in-progress: false
 
 jobs:
@@ -51,12 +51,8 @@ jobs:
             git worktree add -B erv-training-checkpoints "$RUNNER_TEMP/erv-checkpoints" HEAD
           fi
           mkdir -p simulator/checkpoints
-          if [ -f "$RUNNER_TEMP/erv-checkpoints/simulator/checkpoints/latest.pt" ]; then
-            cp "$RUNNER_TEMP/erv-checkpoints/simulator/checkpoints/latest.pt" simulator/checkpoints/latest.pt
-            echo "Restored saved PPO progress."
-          else
-            echo "No prior checkpoint; training starts from the approved live policy."
-          fi
+          rm -f simulator/checkpoints/latest.pt
+          echo "Starting a fresh 20,000-iteration continuation from the currently approved live policy; stale checkpoints are intentionally ignored."
 
       - name: Download the currently approved live policy
         run: |
@@ -90,15 +86,15 @@ jobs:
             --input simulator/data/kiko_replay.hbr2.b64 \
             --output "$RUNNER_TEMP/kiko-replay-dataset.npz"
 
-      - name: Train from replay, then complete 5,000 PPO iterations
+      - name: Continue from approved ERV policy for 20,000 adaptive PPO iterations
         env:
           ERV_GITHUB_TRAIN: "1"
-          ERV_MAX_ITERATIONS: "5000"
+          ERV_MAX_ITERATIONS: "20000"
           ERV_SIM_ENVS: "8"
           ERV_PPO_ROLLOUT: "64"
           ERV_PPO_EPOCHS: "3"
           ERV_PPO_MINIBATCHES: "4"
-          ERV_EVAL_EVERY: "250"
+          ERV_EVAL_EVERY: "500"
           ERV_EVAL_ENVS: "2"
           ERV_EVAL_DECISIONS: "80"
           ERV_REPLAY_DATASET: ${{ runner.temp }}/kiko-replay-dataset.npz
@@ -110,8 +106,8 @@ jobs:
           sys.path.insert(0, "simulator")
           import app
           app.train_loop()
-          if app.status.get("iteration") != 5000:
-              raise SystemExit(f"Training stopped at {app.status.get('iteration')}, expected 5000")
+          if app.status.get("iteration") != 20000:
+              raise SystemExit(f"Training stopped at {app.status.get('iteration')}, expected 20000")
           if app.status.get("state") == "error":
               raise SystemExit(app.status.get("message", "training error"))
           print("ERV_TRAINING_RESULT", app.status)
@@ -132,7 +128,7 @@ jobs:
             echo "No new policy file change."
           else
             git add public/erv-policy.json
-            git commit -m "Publish ball-control-pretrained ERV policy after 5000 iterations"
+            git commit -m "Publish adaptive tryhard ERV policy after 20000 more iterations"
             git push origin HEAD:main
           fi
 
@@ -142,6 +138,8 @@ jobs:
           CHECKPOINT_WORKTREE: ${{ runner.temp }}/erv-checkpoints
         run: |
           if [ -f simulator/checkpoints/latest.pt ]; then
+            git -C "$CHECKPOINT_WORKTREE" fetch origin refs/heads/erv-training-checkpoints
+            git -C "$CHECKPOINT_WORKTREE" reset --hard FETCH_HEAD
             cp simulator/checkpoints/latest.pt "$CHECKPOINT_WORKTREE/simulator/checkpoints/latest.pt"
             git -C "$CHECKPOINT_WORKTREE" add -A simulator/checkpoints/latest.pt
             if ! git -C "$CHECKPOINT_WORKTREE" diff --cached --quiet; then
