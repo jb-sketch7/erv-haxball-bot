@@ -877,17 +877,41 @@ def evaluation_passes_gate(results: dict[str, dict[str, int]]) -> bool:
     return min(scores) >= -2 and scores[0] >= 0 and map_floor >= -2 and sum(scores) >= 4
 
 
+def checkpoint_file() -> Path:
+    return Path("simulator/checkpoints/latest.pt")
+
+
+def persist_checkpoint_branch() -> None:
+    worktree = os.getenv("ERV_CHECKPOINT_WORKTREE")
+    if not worktree:
+        return
+    target = Path(worktree) / "simulator" / "checkpoints" / "latest.pt"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    source = checkpoint_file()
+    if source.exists():
+        shutil.copy2(source, target)
+    subprocess.run(["git", "-C", worktree, "add", "-A", "simulator/checkpoints/latest.pt"], check=True)
+    diff = subprocess.run(["git", "-C", worktree, "diff", "--cached", "--quiet"])
+    if diff.returncode == 1:
+        subprocess.run(["git", "-C", worktree, "commit", "-m", "Save resumable ERV training checkpoint"], check=True)
+        subprocess.run(["git", "-C", worktree, "push", "origin", "HEAD:refs/heads/erv-training-checkpoints"], check=True)
+    elif diff.returncode != 0:
+        raise RuntimeError("Could not inspect checkpoint branch changes")
+
+
 def save_training_checkpoint(model: Policy, iteration: int) -> None:
-    """Persist the latest in-progress weights separately from the approved live policy."""
+    """Persist resumable weights locally; GitHub mode mirrors every 50 iterations to a side branch."""
+    if GITHUB_TRAIN:
+        target = checkpoint_file()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        torch.save({"iteration": int(iteration), "weights": model.state_dict()}, target)
+        if iteration > 0 and iteration % 50 == 0:
+            persist_checkpoint_branch()
+        return
     if not PUSH_TOKEN:
         raise RuntimeError("ERV_SIM_PUSH_TOKEN is not configured")
-    weights = {
-        key: value.detach().cpu().tolist()
-        for key, value in model.state_dict().items()
-    }
-    payload = json.dumps({
-        "checkpoint": {"iteration": int(iteration), "weights": weights}
-    }, separators=(",", ":")).encode("utf-8")
+    weights = {key: value.detach().cpu().tolist() for key, value in model.state_dict().items()}
+    payload = json.dumps({"checkpoint": {"iteration": int(iteration), "weights": weights}}, separators=(",", ":")).encode("utf-8")
     request = urllib.request.Request(
         BOT_API + "/api/training/checkpoint",
         data=payload,
@@ -901,11 +925,19 @@ def save_training_checkpoint(model: Policy, iteration: int) -> None:
 
 def load_training_checkpoint(model: Policy) -> int:
     """Resume the most recent practice weights without changing the approved policy."""
+    if GITHUB_TRAIN:
+        target = checkpoint_file()
+        if not target.exists():
+            return 0
+        try:
+            saved = torch.load(target, map_location=DEVICE, weights_only=True)
+            model.load_state_dict(saved["weights"], strict=True)
+            return max(0, int(saved.get("iteration", 0)))
+        except Exception as exc:
+            update_status(message=f"Saved GitHub checkpoint was incompatible; restarting from approved policy: {exc}")
+            return 0
     try:
-        request = urllib.request.Request(
-            BOT_API + "/api/training/checkpoint",
-            headers={"User-Agent": "ERV-simulator"},
-        )
+        request = urllib.request.Request(BOT_API + "/api/training/checkpoint", headers={"User-Agent": "ERV-simulator"})
         with urllib.request.urlopen(request, timeout=15) as response:
             saved = json.loads(response.read().decode("utf-8")).get("checkpoint")
         if not isinstance(saved, dict) or not isinstance(saved.get("weights"), dict):
@@ -928,6 +960,21 @@ def load_training_checkpoint(model: Policy) -> int:
 
 
 def clear_training_checkpoint() -> None:
+    if GITHUB_TRAIN:
+        target = checkpoint_file()
+        if target.exists():
+            target.unlink()
+        worktree = os.getenv("ERV_CHECKPOINT_WORKTREE")
+        if worktree:
+            branch_file = Path(worktree) / "simulator" / "checkpoints" / "latest.pt"
+            if branch_file.exists():
+                branch_file.unlink()
+                subprocess.run(["git", "-C", worktree, "add", "-A", "simulator/checkpoints/latest.pt"], check=True)
+                diff = subprocess.run(["git", "-C", worktree, "diff", "--cached", "--quiet"])
+                if diff.returncode == 1:
+                    subprocess.run(["git", "-C", worktree, "commit", "-m", "Clear completed ERV training checkpoint"], check=True)
+                    subprocess.run(["git", "-C", worktree, "push", "origin", "HEAD:refs/heads/erv-training-checkpoints"], check=True)
+        return
     if not PUSH_TOKEN:
         return
     try:
