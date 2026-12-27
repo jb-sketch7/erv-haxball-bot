@@ -188,7 +188,7 @@
   // and ball damping. HaxBall exposes kickStrength on playerPhysics and
   // damping on ballPhysics; the ball loses speed every physics tick.
   function estimateKickFlight(distance, velocity, aimDirection, physics) {
-    const aim = unit(aimDirection.x, aimDirection.y);
+    const aim = unit(Number(aimDirection?.x) || 0, Number(aimDirection?.y) || 0);
     const kickStrength = clamp(Number(physics && physics.kickStrength) || 5, 0.5, 12);
     const damping = clamp(Number(physics && physics.damping) || 0.99, 0.92, 0.9999);
     const initial = safeVelocity(velocity);
@@ -952,7 +952,7 @@
                 x: boundX(ballSoon.x + fakeDirection.x * 34, 24),
                 y: boundY(ballSoon.y + fakeDirection.y * 34, 18)
               };
-              const flight = estimateKickFlight(length, ballVelocity);
+              const flight = estimateKickFlight(length, ballVelocity, exitDirection, ballPhysics);
               const lane = laneSafety(ballSoon, exit, flight, opponents, ballAt);
               const exitSpace = closestDistance(opponents, exit, flight + 0.12);
               const predictedDefender = predictPlayer(defender, flight);
@@ -985,7 +985,7 @@
               };
               const forward = (end.x-ballSoon.x)*attack;
               if (forward < 24) continue;
-              const flight = estimateKickFlight(length, ballVelocity);
+              const flight = estimateKickFlight(length, ballVelocity, direction, ballPhysics);
               const lane = laneSafety(ballSoon,end,flight,opponents,ballAt);
               const room = closestDistance(opponents,end,flight+0.12);
               const defenderGap = opponents.reduce((best,o) =>
