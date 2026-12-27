@@ -127,8 +127,90 @@ class PassCompletionReward:
         return out
 
 
+class SkillTracker:
+    """Measures concrete weak points on every training step and picks the weakest
+    skill for the next curriculum block. It returns zero reward: metrics never
+    distort PPO's objective."""
+    def __init__(self):
+        self.enabled = True
+        self.alpha = 0.06
+        self.scores = {
+            "control": 0.0, "attack": 0.0, "defense": 0.0,
+            "positioning": 0.0, "passing": 0.0, "spacing": 0.0,
+        }
+        self.samples = {key: 0 for key in self.scores}
+        self.touch = TouchReward()
+        self.support = OffBallSupportReward()
+        self.passes = PassCompletionReward()
+        self.power = PowerShotReward()
+        self.breakaway = BreakawayReward()
+        self.align = AlignBallGoal(defense=1.0, offense=0.0)
+        self.crowding = CrowdingPenalty(crowd_dist=95.0)
+        self.goals = GoalReward()
+
+    def reset_metrics(self):
+        for key in self.scores:
+            self.scores[key] = 0.0
+            self.samples[key] = 0
+
+    def _red_mean(self, values, mask):
+        selected = values[mask]
+        return float(selected.mean()) if selected.size else 0.0
+
+    def get_rewards(self, state, prev, terminated, truncated):
+        zeros = np.zeros((state.n_envs, state.n_players), dtype=np.float32)
+        if not self.enabled:
+            return zeros
+        red = state.team == RED
+
+        touch = self._red_mean(self.touch.get_rewards(state, prev, terminated, truncated), red)
+        support_values = self.support.get_rewards(state, prev, terminated, truncated)[red]
+        active_support = support_values[support_values > 0]
+        support = float(active_support.mean()) if active_support.size else 0.0
+
+        pass_values = self.passes.get_rewards(state, prev, terminated, truncated)
+        pass_rate = float(pass_values[red].sum()) / max(1, state.n_envs)
+
+        power = self._red_mean(self.power.get_rewards(state, prev, terminated, truncated), red)
+        breakaway = self._red_mean(self.breakaway.get_rewards(state, prev, terminated, truncated), red)
+        goal = self._red_mean(np.maximum(self.goals.get_rewards(state, prev, terminated, truncated), 0.0), red)
+        alignment = self._red_mean(self.align.get_rewards(state, prev, terminated, truncated), red)
+        crowd_penalty = self._red_mean(self.crowding.get_rewards(state, prev, terminated, truncated), red)
+
+        current = {
+            "control": min(1.0, touch / 0.055),
+            "attack": min(1.0, power / 0.12 + breakaway / 0.55 + goal * 3.0),
+            "defense": float(np.clip((alignment + 1.0) * 0.5, 0.0, 1.0)),
+            "positioning": min(1.0, support / 0.62),
+            "passing": min(1.0, pass_rate / 0.075),
+            "spacing": float(np.clip(1.0 + crowd_penalty / 1.5, 0.0, 1.0)),
+        }
+        for key, value in current.items():
+            self.scores[key] = (1.0 - self.alpha) * self.scores[key] + self.alpha * value
+            self.samples[key] += 1
+        return zeros
+
+    def weakest_focus(self) -> tuple[int, str]:
+        # The first four iterations deliberately sample every focus once. After
+        # that, revisit the skill with the lowest measured mastery.
+        skill = min(self.scores, key=lambda key: self.scores[key])
+        focus = {
+            "control": 0,
+            "attack": 1,
+            "defense": 2,
+            "positioning": 3,
+            "passing": 3,
+            "spacing": 3,
+        }[skill]
+        return focus, skill
+
+
+skill_tracker = SkillTracker()
+
+
 FOCUS_STAGES = [
     ("control", [
+        (skill_tracker, 0.0),
         (TeamSpiritReward(CombinedReward(
             (TouchReward(), 1.0), (VelocityPlayerToBall(), 0.75),
             (AlignBallGoal(defense=0.35, offense=0.35), 0.35),
@@ -138,6 +220,7 @@ FOCUS_STAGES = [
         (PassCompletionReward(), 0.45),
     ]),
     ("attack", [
+        (skill_tracker, 0.0),
         (TeamSpiritReward(CombinedReward(
             (VelocityBallToGoal(), 1.8), (LiuDistanceBallToGoal(), 0.8),
             (GoalReward(), 5.0), (PowerShotReward(), 0.45),
@@ -148,6 +231,7 @@ FOCUS_STAGES = [
         (PassCompletionReward(), 0.75),
     ]),
     ("defense", [
+        (skill_tracker, 0.0),
         (TeamSpiritReward(CombinedReward(
             (VelocityPlayerToBall(), 0.85), (TouchReward(), 0.75),
             (AlignBallGoal(defense=1.0, offense=0.0), 0.8),
@@ -157,6 +241,7 @@ FOCUS_STAGES = [
         (OffBallSupportReward(), 0.20),
     ]),
     ("complete-play", [
+        (skill_tracker, 0.0),
         (TeamSpiritReward(CombinedReward(
             (VelocityPlayerToBall(), 0.8), (VelocityBallToGoal(), 1.0),
             (TouchReward(), 0.5), (GoalReward(), 5.0),
@@ -410,6 +495,8 @@ def chase_actions(state, blue_slots: np.ndarray, n_envs: int) -> np.ndarray:
 @torch.no_grad()
 def evaluate(model: Policy, n_envs: int = 4, decisions: int = 180) -> tuple[int, int]:
     # A candidate must hold up across every supported team size, not only 4v4.
+    tracking_was_enabled = skill_tracker.enabled
+    skill_tracker.enabled = False
     red_goals = blue_goals = 0
     for n_red, n_blue in ((1, 1), (2, 2), (3, 3), (4, 4)):
         n_players = n_red + n_blue
@@ -430,6 +517,7 @@ def evaluate(model: Policy, n_envs: int = 4, decisions: int = 180) -> tuple[int,
             scored = env.prev_state.scored
             red_goals += int(np.count_nonzero(scored == BLUE))
             blue_goals += int(np.count_nonzero(scored == RED))
+    skill_tracker.enabled = tracking_was_enabled
     return red_goals, blue_goals
 
 
@@ -447,6 +535,8 @@ def train_loop() -> None:
         4: ["ball-control", "attacking-shape", "defensive-shape", "team-play"],
     }
 
+    skill_tracker.reset_metrics()
+    skill_tracker.enabled = True
     seed_env = make_env(N_ENVS, 4, 4)
     seed_obs = seed_env.reset()
     obs_dim = seed_env.obs_dim
@@ -476,7 +566,11 @@ def train_loop() -> None:
         format_index = ((iteration - 1) // len(FOCUS_STAGES)) % len(formats)
         n_red, n_blue = formats[format_index]
         n_players = n_red + n_blue
-        focus_index = (iteration - 1) % len(FOCUS_STAGES)
+        if iteration <= len(FOCUS_STAGES):
+            focus_index = (iteration - 1) % len(FOCUS_STAGES)
+            weakest_skill = "initial-rotation"
+        else:
+            focus_index, weakest_skill = skill_tracker.weakest_focus()
         focus_name = format_focus[n_red][focus_index]
 
         # A fresh match batch per iteration guarantees that the format changes
@@ -496,7 +590,9 @@ def train_loop() -> None:
             iteration=iteration,
             focus=focus_name,
             format=f"{n_red}v{n_blue}",
-            message=f"{n_red}v{n_blue} self-play · focus: {focus_name} · rotating each iteration",
+            skill_scores=dict(skill_tracker.scores),
+            weakest_skill=weakest_skill,
+            message=f"{n_red}v{n_blue} self-play · focus: {focus_name} · weakest skill: {weakest_skill}",
         )
 
         opponent.load_state_dict(
@@ -599,7 +695,9 @@ def train_loop() -> None:
                 iteration=iteration, best_score=best_net, last_score=net,
                 red_goals=red_goals, blue_goals=blue_goals,
                 format=f"{n_red}v{n_blue}", focus=focus_name,
-                message=f"Training {n_red}v{n_blue} · focus: {focus_name} · {N_ENVS} parallel matches · {publish_message}",
+                skill_scores=dict(skill_tracker.scores),
+                weakest_skill=weakest_skill,
+                message=f"Training {n_red}v{n_blue} · focus: {focus_name} · weakest: {weakest_skill} · {N_ENVS} parallel matches · {publish_message}",
             )
 
     # Always publish the best fully evaluated checkpoint on a manual stop.
