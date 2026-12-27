@@ -327,9 +327,9 @@ function buildNeuralObservation(team,selfId,mine,mineVelocity,ball,ballVelocity,
   ];
  }
  const obs=[
-  sx*mine.x*px,mine.y*py,sx*selfV.x,selfV.y,
-  sx*(ball.x-mine.x)*px,(ball.y-mine.y)*py,sx*ballV.x,ballV.y,
-  sx*(targetX-mine.x)*px,-mine.y*py,sx*(-targetX-mine.x)*px,-mine.y*py
+  sx*mine.x*px,-mine.y*py,sx*selfV.x,selfV.y,
+  sx*(ball.x-mine.x)*px,-(ball.y-mine.y)*py,sx*ballV.x,ballV.y,
+  sx*(targetX-mine.x)*px,mine.y*py,sx*(-targetX-mine.x)*px,mine.y*py
  ];
  const mates=others.filter(p=>String(p.id)!==String(selfId)&&p.team===team&&p.pos)
   .sort((a,b)=>dist(mine,a.pos)-dist(mine,b.pos)).slice(0,3);
@@ -497,7 +497,7 @@ function think(r){
     }
    }catch(error){console.warn('ERV Vitor planner fallback:',error)}
   }
-  // A gate-approved HaxBallGym policy may refine aligned support runs only;\n  // ERV Tactics still owns possession, passes, shots, corner plays and defense.
+  // A gate-approved HaxBallGym policy may control carrier movement and kick mode.\n  // ERV Tactics remains responsible for passing, shot selection and defensive coverage.
   neuralLastAction={dx:0,dy:0,kick:false,valid:false};
   const tacticalMove=steerDirection(decision.target,mine,velocities.get(r.currentPlayerId)||{x:0,y:0});
   let learnedSupportMove=null,learnedCarrierMove=null,learnedCarrierKickMode=0;
