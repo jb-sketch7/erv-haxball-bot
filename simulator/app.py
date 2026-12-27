@@ -59,6 +59,48 @@ def update_status(**values: Any) -> None:
         status["updated_at"] = time.time()
 
 
+class OffBallSupportReward:
+    """Reward non-carriers for moving into a usable, non-blocking support position.
+
+    The nearest teammate to the ball is treated as the carrier. Other teammates are
+    rewarded for staying at a playable distance and offering a lateral passing angle,
+    rather than standing directly in the carrier's path or crowding the ball.
+    """
+    def reset(self, state):
+        pass
+
+    def get_rewards(self, state, prev, terminated, truncated):
+        n, p = state.n_envs, state.n_players
+        if p < 2:
+            return np.zeros((n, p), dtype=np.float32)
+        d_ball = np.linalg.norm(state.ball_pos[:, None, :] - state.player_pos, axis=-1)
+        same = state.team[:, :, None] == state.team[:, None, :]
+        own_d = np.where(same, d_ball[:, None, :], np.inf)
+        carrier_idx = own_d.argmin(axis=-1)  # carrier for each player's team
+        rows = np.arange(n)[:, None]
+        carrier = state.player_pos[rows, carrier_idx]
+        carrier_ball_dist = d_ball[rows, carrier_idx]
+        is_carrier = carrier_idx == np.arange(p)[None, :]
+        offset = state.player_pos - carrier
+        dist = np.linalg.norm(offset, axis=-1)
+        attack = state.goal_center(attacked=True) - state.ball_pos[:, None, :]
+        attack_norm = np.maximum(np.linalg.norm(attack, axis=-1, keepdims=True), 1e-8)
+        direction = attack / attack_norm
+        lateral = np.abs(direction[..., 0] * offset[..., 1] - direction[..., 1] * offset[..., 0])
+        # Best support is neither on top of the carrier nor far away, with a clear
+        # lateral angle so the carrier has a passing option instead of a teammate blocking.
+        distance_score = np.exp(-np.abs(dist - 190.0) / 150.0)
+        angle_score = np.clip(lateral / 105.0, 0.0, 1.0)
+        forward_block = (np.sum(offset * direction, axis=-1) > 35.0) & (lateral < 55.0)
+        score = distance_score * (0.35 + 0.65 * angle_score)
+        score = np.where(forward_block, score * 0.20, score)
+        # Only activate when a teammate is genuinely carrying/controlling near the ball.
+        controlled = carrier_ball_dist < 42.0
+        score = np.where(controlled & ~is_carrier, score, 0.0)
+        return score.astype(np.float32)
+
+
+
 FOCUS_STAGES = [
     ("control", [
         (TeamSpiritReward(CombinedReward(
@@ -99,46 +141,6 @@ FOCUS_STAGES = [
 ]
 
 
-
-class OffBallSupportReward:
-    """Reward non-carriers for moving into a usable, non-blocking support position.
-
-    The nearest teammate to the ball is treated as the carrier. Other teammates are
-    rewarded for staying at a playable distance and offering a lateral passing angle,
-    rather than standing directly in the carrier's path or crowding the ball.
-    """
-    def reset(self, state):
-        pass
-
-    def get_rewards(self, state, prev, terminated, truncated):
-        n, p = state.n_envs, state.n_players
-        if p < 2:
-            return np.zeros((n, p), dtype=np.float32)
-        d_ball = np.linalg.norm(state.ball_pos[:, None, :] - state.player_pos, axis=-1)
-        same = state.team[:, :, None] == state.team[:, None, :]
-        own_d = np.where(same, d_ball[:, None, :], np.inf)
-        carrier_idx = own_d.argmin(axis=-1)  # carrier for each player's team
-        rows = np.arange(n)[:, None]
-        carrier = state.player_pos[rows, carrier_idx]
-        carrier_ball_dist = d_ball[rows, carrier_idx]
-        is_carrier = carrier_idx == np.arange(p)[None, :]
-        offset = state.player_pos - carrier
-        dist = np.linalg.norm(offset, axis=-1)
-        attack = state.goal_center(attacked=True) - state.ball_pos[:, None, :]
-        attack_norm = np.maximum(np.linalg.norm(attack, axis=-1, keepdims=True), 1e-8)
-        direction = attack / attack_norm
-        lateral = np.abs(direction[..., 0] * offset[..., 1] - direction[..., 1] * offset[..., 0])
-        # Best support is neither on top of the carrier nor far away, with a clear
-        # lateral angle so the carrier has a passing option instead of a teammate blocking.
-        distance_score = np.exp(-np.abs(dist - 190.0) / 150.0)
-        angle_score = np.clip(lateral / 105.0, 0.0, 1.0)
-        forward_block = (np.sum(offset * direction, axis=-1) > 35.0) & (lateral < 55.0)
-        score = distance_score * (0.35 + 0.65 * angle_score)
-        score = np.where(forward_block, score * 0.20, score)
-        # Only activate when a teammate is genuinely carrying/controlling near the ball.
-        controlled = carrier_ball_dist < 42.0
-        score = np.where(controlled & ~is_carrier, score, 0.0)
-        return score.astype(np.float32)
 
 
 def make_env(n_envs: int, n_red: int = 4, n_blue: int = 4) -> Env:
