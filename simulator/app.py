@@ -203,6 +203,9 @@ class ControlledReleaseReward:
 
 class CornerAttackReward:
     """Reward the carrier for controlled forward/inward movement from an attacking corner."""
+    def reset(self, state):
+        pass
+
     def get_rewards(self, state, prev, terminated, truncated):
         n, p = state.n_envs, state.n_players
         hx, hy = 420.0, 187.0
