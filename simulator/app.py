@@ -51,6 +51,7 @@ status: dict[str, Any] = {
     "physics": "HaxballGym Rust physics core", "team_size": "1v1–4v4 self-play",
     "policy": "42-feature shared-nearest; deployable to 1v1–4v4",
     "started_at": None, "updated_at": time.time(),
+    "evaluation_by_format": {}, "deployment_gate_passed": False,
 }
 
 
