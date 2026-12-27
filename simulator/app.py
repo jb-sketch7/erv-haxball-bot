@@ -346,7 +346,7 @@ class DuelTechniqueReward:
         old_rival_gap = np.linalg.norm(prev.player_pos[:, r] - prev.player_pos[:, b], axis=-1)
         controlled = ball_gap < 34.0
         threatened = (rival_gap < 125.0) & controlled
-        attack = state.goal_center(attacked=True) - state.ball_pos
+        attack = state.goal_center(attacked=True)[:, r, :] - state.ball_pos
         attack_norm = np.maximum(np.linalg.norm(attack, axis=-1), 1e-6)
         direction = attack / attack_norm[:, None]
         ball_velocity = np.asarray(state.ball_vel).reshape(state.n_envs, -1, 2)[:, 0, :]
