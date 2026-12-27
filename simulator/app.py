@@ -497,7 +497,7 @@ def chase_actions(state, blue_slots: np.ndarray, n_envs: int) -> np.ndarray:
 
 
 @torch.no_grad()
-def evaluate(model: Policy, n_envs: int = 4, decisions: int = 180) -> tuple[int, int]:
+def evaluate(model: Policy, n_envs: int = 6, decisions: int = 220) -> tuple[int, int]:
     # A candidate must hold up across every supported team size, not only 4v4.
     tracking_was_enabled = skill_tracker.enabled
     skill_tracker.enabled = False
