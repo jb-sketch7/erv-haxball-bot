@@ -34,6 +34,13 @@ async function initDatabase() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS public.erv_training_checkpoints (
+      id SMALLINT PRIMARY KEY CHECK (id = 1),
+      checkpoint JSONB NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
   dbReady = true;
   console.log("ERV training database ready");
 }
@@ -718,6 +725,40 @@ async function proxySimulator(pathname,method,req,res){
 app.get("/api/simulator/status",(req,res)=>proxySimulator("/status","GET",req,res));
 app.post("/api/simulator/start",(req,res)=>proxySimulator("/start","POST",req,res));
 app.post("/api/simulator/stop",(req,res)=>proxySimulator("/stop","POST",req,res));
+
+app.get("/api/training/checkpoint",async(_req,res)=>{
+  if(!dbReady)return res.status(503).json({ok:false,database:"unavailable"});
+  try{
+    const q=await pool.query("SELECT checkpoint,updated_at FROM public.erv_training_checkpoints WHERE id=1");
+    res.json({ok:true,checkpoint:q.rows[0]?.checkpoint||null,updatedAt:q.rows[0]?.updated_at||null});
+  }catch(error){
+    console.error("Training checkpoint read error:",error.message);
+    res.status(500).json({ok:false,error:"checkpoint_read_failed"});
+  }
+});
+app.post("/api/training/checkpoint",async(req,res)=>{
+  const expected=process.env.ERV_SIM_PUSH_TOKEN;
+  if(!expected||req.get("x-erv-sim-token")!==expected)return res.status(401).json({ok:false,error:"unauthorized"});
+  if(!dbReady)return res.status(503).json({ok:false,database:"unavailable"});
+  try{
+    if(req.body?.clear===true){
+      await pool.query("DELETE FROM public.erv_training_checkpoints WHERE id=1");
+      return res.json({ok:true,cleared:true});
+    }
+    const checkpoint=req.body?.checkpoint;
+    if(!checkpoint||!Number.isInteger(checkpoint.iteration)||checkpoint.iteration<0
+      ||!checkpoint.weights||typeof checkpoint.weights!=="object")
+      return res.status(400).json({ok:false,error:"invalid_checkpoint"});
+    await pool.query(
+      "INSERT INTO public.erv_training_checkpoints (id,checkpoint,updated_at) VALUES (1,$1::jsonb,NOW()) ON CONFLICT (id) DO UPDATE SET checkpoint=EXCLUDED.checkpoint,updated_at=NOW()",
+      [JSON.stringify(checkpoint)]
+    );
+    res.json({ok:true,saved:true,iteration:checkpoint.iteration});
+  }catch(error){
+    console.error("Training checkpoint save error:",error.message);
+    res.status(500).json({ok:false,error:"checkpoint_save_failed"});
+  }
+});
 
 app.get("/api/training/policy",async(_req,res)=>{
   if(dbReady){
