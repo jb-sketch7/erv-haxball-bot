@@ -20,12 +20,23 @@ Physics core: https://pypi.org/project/haxball-core/
 
 ## Training
 
-- 4v4 self-play with a 42-feature `SharedObs` representation.
-- The same observation width is padded for fewer players, so the exported policy is
-  structurally compatible with 1v1, 2v2, 3v3 and 4v4.
-- PPO training runs in a background thread. `POST /stop` requests a safe stop.
-- Only evaluated best policies are uploaded to ERV's Neon policy-artifact table.
+- Rotates 1v1, 2v2, 3v3 and 4v4, changing the focus each iteration: control,
+  attack/finishing, defense/interception and complete team play.
+- Uses mixed tactical reset drills: passing/support, dribbling, breakaways, wall rebounds,
+  wall self-passes, power shots and defensive recovery. Player IDs are randomized across
+  carrier, support and cover starting positions on every drill reset.
+- The 42-feature `SharedObs` representation is padded for every team size.
+- PPO uses the current candidate against a pool of earlier ERV policies; only the trained
+  side contributes gradients in each rollout.
+- Candidates are evaluated across all four formats before publication. An untested or
+  unevaluated candidate never overwrites the saved live policy.
+- PPO runs in a background thread. `POST /stop` requests a safe stop.
 - Normal live matches do not write training events or update model weights.
+
+The live room controller uses the tactical planner for movement. Its support behavior now
+prefers lateral/off-ball lanes over standing directly in front of the carrier, and it has an
+explicit reachable incoming-pass reception decision. The PPO artifact remains a separately
+evaluated candidate; it is not silently substituted for the live tactical controller.
 
 ## Run locally
 
