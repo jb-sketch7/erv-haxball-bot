@@ -135,7 +135,7 @@ const cornerFinish = decide(input({
   ball: { x: 370, y: 140 },
   ballVelocity: { x: 0, y: 0 },
   players: [
-    { id: 2, team: 2, pos: { x: 405, y: 0 }, velocity: { x: 0, y: 0 } }
+    { id: 2, team: 2, pos: { x: -120, y: -150 }, velocity: { x: 0, y: 0 } }
   ]
 }));
 assert.equal(cornerFinish.role, "shooting",
