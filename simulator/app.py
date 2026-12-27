@@ -322,23 +322,30 @@ def train_loop() -> None:
                 nn.utils.clip_grad_norm_(model.parameters(), 0.5)
                 optimizer.step()
 
+        update_status(iteration=iteration)
         if iteration % 10 == 0:
             red_goals, blue_goals = evaluate(model)
             net = red_goals - blue_goals
-            if net >= best_net:
+            improved = net >= best_net
+            publish_message = "best policy retained"
+            if improved:
                 best_net = net
                 best_state = copy.deepcopy(model.state_dict())
                 best_model = Policy(obs_dim).to(DEVICE)
                 best_model.load_state_dict(best_state)
                 policy = export_policy(best_model, env, iteration)
-                push_policy(policy)
+                try:
+                    push_policy(policy)
+                    publish_message = "new best policy published to Neon"
+                except Exception as exc:
+                    publish_message = f"best policy retained locally; upload retry on STOP: {exc}"
             pool.append({k: v.detach().clone() for k, v in model.state_dict().items()})
             if len(pool) > 12:
                 pool.pop(0)
             update_status(
                 iteration=iteration, best_score=best_net, last_score=net,
                 red_goals=red_goals, blue_goals=blue_goals,
-                message=f"Self-play 4v4 · {N_ENVS} parallel matches · policy {'published' if net >= best_net else 'kept'}",
+                message=f"Self-play 4v4 · {N_ENVS} parallel matches · {publish_message}",
             )
 
     # Always publish the best fully evaluated checkpoint on a manual stop.
