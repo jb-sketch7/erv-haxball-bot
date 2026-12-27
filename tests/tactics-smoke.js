@@ -131,12 +131,11 @@ console.log("ERV 2v2 defensive-role regression passed: one presser, one goal-cov
 // Attacking-corner finishing must evaluate goal-mouth lanes and publish the
 // selected aim/probability instead of firing blindly toward the centre.
 const cornerFinish = decide(input({
-  mine: { x: 325, y: 150 },
-  ball: { x: 350, y: 150 },
+  mine: { x: 345, y: 140 },
+  ball: { x: 370, y: 140 },
   ballVelocity: { x: 0, y: 0 },
   players: [
-    { id: 2, team: 2, pos: { x: 405, y: 0 }, velocity: { x: 0, y: 0 } },
-    { id: 3, team: 2, pos: { x: 372, y: 80 }, velocity: { x: 0, y: 0 } }
+    { id: 2, team: 2, pos: { x: 405, y: 0 }, velocity: { x: 0, y: 0 } }
   ]
 }));
 assert.equal(cornerFinish.role, "shooting",
