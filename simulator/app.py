@@ -184,7 +184,7 @@ def push_policy(policy: dict[str, Any]) -> None:
 
 def chase_actions(state, blue_slots: np.ndarray, n_envs: int) -> np.ndarray:
     delta = state.ball_pos[:, None, :] - state.player_pos[:, blue_slots, :]
-    dx = np.sign(delta[..., 0]).astype(np.int64) + 1
+    dx = -np.sign(delta[..., 0]).astype(np.int64) + 1  # Env mirrors blue-team x actions before stepping
     dy = np.sign(delta[..., 1]).astype(np.int64) + 1
     kick = (np.linalg.norm(delta, axis=-1) < 31.0).astype(np.int64)
     return np.stack([dx, dy, kick], axis=-1)
