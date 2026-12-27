@@ -183,7 +183,7 @@ fetch('/api/training/policy',{cache:'no-store'}).then(response=>{
    ||!policy.trunk0||!policy.trunk2||!policy.head_x||!policy.head_y||!policy.head_k)
   throw new Error('HaxBallGym policy has not passed the 1v1–4v4 head-to-head evaluation gate.');
  neuralPolicy=policy;neuralPolicyStatus='ready';
- document.getElementById('analysis').textContent='HaxBallGym 42-feature policy loaded: '+(policy.name||'ERV')+'. It assists only aligned teammate-support movement; ERV tactics keeps control of possession, passing, shots, corner plays and defensive coverage.';
+ document.getElementById('analysis').textContent='HaxBallGym 42-feature policy loaded: '+(policy.name||'ERV')+'. It can control validated movement and ball-carrying decisions; ERV tactics remains the safety fallback for passing, shots and defensive coverage.';
  updateLearningStats();
 }).catch(error=>{
  neuralPolicyStatus='unavailable';
@@ -307,7 +307,7 @@ function neuralAction(obs){
  let h=linearLayer(obs,neuralPolicy.trunk0).map(Math.tanh);
  h=linearLayer(h,neuralPolicy.trunk2).map(Math.tanh);
  const kick=argmax(linearLayer(h,neuralPolicy.head_k));
- return {dx:argmax(linearLayer(h,neuralPolicy.head_x))-1,dy:argmax(linearLayer(h,neuralPolicy.head_y))-1,kick:kick>=1};
+ return {dx:argmax(linearLayer(h,neuralPolicy.head_x))-1,dy:argmax(linearLayer(h,neuralPolicy.head_y))-1,kickMode:kick,kick:kick>=1};
 }
 function buildNeuralObservation(team,selfId,mine,mineVelocity,ball,ballVelocity,players){
  const sx=team===1?1:-1,px=Number(neuralPolicy.pos_coef?.[0])||1/440,py=Number(neuralPolicy.pos_coef?.[1])||1/187;
@@ -499,12 +499,11 @@ function think(r){
   // A gate-approved HaxBallGym policy may refine aligned support runs only;\n  // ERV Tactics still owns possession, passes, shots, corner plays and defense.
   neuralLastAction={dx:0,dy:0,kick:false,valid:false};
   const tacticalMove=steerDirection(decision.target,mine,velocities.get(r.currentPlayerId)||{x:0,y:0});
-  let learnedSupportMove=null;
-  const modelMayHelp=["support-run","supporting"].includes(decision.role)
-    && neuralPolicy?.obs_dim===42
-    && neuralPolicy?.deployment_gate_passed===true
-    && !ownsBall;
-  if(modelMayHelp){
+  let learnedSupportMove=null,learnedCarrierMove=null,learnedCarrierKickMode=0;
+  const policyReady=neuralPolicy?.obs_dim===42&&neuralPolicy?.deployment_gate_passed===true;
+  const modelMayHelp=["support-run","supporting"].includes(decision.role)&&policyReady&&!ownsBall;
+  const modelMayControl=ownsBall&&policyReady;
+  if(modelMayHelp||modelMayControl){
     try{
       const learned=neuralAction(buildNeuralObservation(
         team,r.currentPlayerId,mine,velocities.get(r.currentPlayerId)||{x:0,y:0},
@@ -516,7 +515,11 @@ function think(r){
       const magnitude=Math.hypot(candidate.x,candidate.y);
       // The learned policy can refine an off-ball run only when it agrees with
       // the tactical target. It cannot reverse a run or override a shot/pass.
-      if(magnitude>0&&dot>=0.75){
+      if(modelMayControl&&magnitude>0){
+        learnedCarrierMove=candidate;
+        learnedCarrierKickMode=learned.kickMode;
+        neuralLastAction={dx:learned.dx,dy:learned.dy,kick:learned.kick,valid:true};
+      }else if(magnitude>0&&dot>=0.75){
         learnedSupportMove=candidate;
         neuralLastAction={dx:learned.dx,dy:learned.dy,kick:false,valid:true};
       }
@@ -524,9 +527,11 @@ function think(r){
   }
   const move=directAction
     ?{x:directAction.dirX,y:directAction.dirY}
-    :(learnedSupportMove||tacticalMove);
-  const kickIntent=directAction?directAction.kick:decision.kick;
-  const doKick=Boolean(kickIntent&&now-lastKick>34);
+    :(learnedCarrierMove||learnedSupportMove||tacticalMove);
+  const kickIntent=directAction?directAction.kick:(learnedCarrierKickMode>0?true:decision.kick);
+  // kickMode 2 is the HaxBallGym rapid-fire action: hold kick so the engine
+  // can re-arm it at the configured kick-rate; mode 1 remains a short tap.
+  const doKick=Boolean(kickIntent&&(learnedCarrierKickMode===2||now-lastKick>34));
   if(doKick)lastKick=now;
   r.setKeyState(keys(move.x,move.y,doKick));
   if(mode==='learn'&&decision.owner){
