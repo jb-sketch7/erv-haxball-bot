@@ -241,7 +241,11 @@ class BallRetentionReward:
             new_potential = np.exp(-current_gap / 72.0)
             approach = np.clip(new_potential - old_potential, -0.12, 0.12)
             controlled = (current_gap >= 9.0) & (current_gap <= 34.0)
-            reward = 0.42 * approach + controlled.astype(np.float32) * 0.022
+            lost_control = (previous_gap < 34.0) & (current_gap > 48.0)
+            recovered = (previous_gap > 48.0) & (current_gap < 34.0)
+            reward = (0.42 * approach + controlled.astype(np.float32) * 0.022
+                      - lost_control.astype(np.float32) * 0.035
+                      + recovered.astype(np.float32) * 0.045)
             out[rows, nearest] += reward.astype(np.float32)
         return out
 
@@ -282,6 +286,105 @@ class CornerAttackReward:
         return active * movement.astype(np.float32)
 
 
+class PressureReward:
+    """Train defenders to close space, sustain pressure and recover possession."""
+    def reset(self, state):
+        pass
+
+    def get_rewards(self, state, prev, terminated, truncated):
+        n, p = state.n_envs, state.n_players
+        out = np.zeros((n, p), dtype=np.float32)
+        if prev is None or p < 2:
+            return out
+        rows = np.arange(n)
+        now = np.linalg.norm(state.ball_pos[:, None, :] - state.player_pos, axis=-1)
+        before = np.linalg.norm(prev.ball_pos[:, None, :] - prev.player_pos, axis=-1)
+        for team in (RED, BLUE):
+            own = state.team == team
+            opp = state.team != team
+            own_now = np.where(own, now, np.inf)
+            opp_now = np.where(opp, now, np.inf)
+            own_old = np.where(prev.team == team, before, np.inf)
+            own_idx = own_now.argmin(axis=1)
+            own_gap = own_now[rows, own_idx]
+            opp_gap = opp_now.min(axis=1)
+            old_gap = own_old.min(axis=1)
+            threatened = (opp_gap < 82.0) & (opp_gap < own_gap + 22.0)
+            progress = np.clip((old_gap - own_gap) / 55.0, -1.0, 1.0)
+            close = np.exp(-own_gap / 95.0)
+            reward = threatened * (0.012 * close + 0.024 * progress)
+            old_opp_gap = np.where(prev.team != team, before, np.inf).min(axis=1)
+            recovered = (old_opp_gap < 36.0) & (own_gap < 34.0) & (own_gap < opp_gap)
+            reward += recovered.astype(np.float32) * 0.12
+            out[rows, own_idx] += reward.astype(np.float32)
+        return out
+
+
+class BallPredictionReward:
+    """Reward moving toward a short-horizon predicted ball intercept, not its old position."""
+    def reset(self, state):
+        pass
+
+    def get_rewards(self, state, prev, terminated, truncated):
+        n, p = state.n_envs, state.n_players
+        out = np.zeros((n, p), dtype=np.float32)
+        if prev is None:
+            return out
+        ball_v = np.asarray(state.ball_vel).reshape(n, -1, 2)[:, 0, :]
+        old_v = np.asarray(prev.ball_vel).reshape(n, -1, 2)[:, 0, :]
+        predicted = state.ball_pos + 2.5 * ball_v
+        old_predicted = prev.ball_pos + 2.5 * old_v
+        now = np.linalg.norm(predicted[:, None, :] - state.player_pos, axis=-1)
+        before = np.linalg.norm(old_predicted[:, None, :] - prev.player_pos, axis=-1)
+        rows = np.arange(n)
+        moving = np.linalg.norm(ball_v, axis=-1) > 0.45
+        for team in (RED, BLUE):
+            mask = state.team == team
+            current = np.where(mask, now, np.inf)
+            previous = np.where(prev.team == team, before, np.inf)
+            idx = current.argmin(axis=1)
+            gap = current[rows, idx]
+            old_gap = previous.min(axis=1)
+            progress = np.clip((old_gap - gap) / 65.0, -0.10, 0.10)
+            quality = np.exp(-gap / 115.0)
+            reward = moving * (0.035 * progress + 0.004 * quality)
+            out[rows, idx] += reward.astype(np.float32)
+        return out
+
+
+class MotionControlReward:
+    """Discourage sideways drift and overshooting near the ball; favor controlled braking."""
+    def reset(self, state):
+        pass
+
+    def get_rewards(self, state, prev, terminated, truncated):
+        n, p = state.n_envs, state.n_players
+        out = np.zeros((n, p), dtype=np.float32)
+        if p == 0:
+            return out
+        delta = state.ball_pos[:, None, :] - state.player_pos
+        distances = np.linalg.norm(delta, axis=-1)
+        rows = np.arange(n)
+        speed_cap = max(float(getattr(state, "player_max_speed", 5.0)), 1.0)
+        for team in (RED, BLUE):
+            mask = state.team == team
+            own_dist = np.where(mask, distances, np.inf)
+            idx = own_dist.argmin(axis=1)
+            gap = own_dist[rows, idx]
+            direction = delta[rows, idx] / np.maximum(gap[:, None], 1e-6)
+            velocity = state.player_vel[rows, idx]
+            radial = np.sum(velocity * direction, axis=-1)
+            tangent = np.linalg.norm(velocity - radial[:, None] * direction, axis=-1)
+            desired_radial = np.clip((gap - 18.0) / 65.0, 0.0, 1.0) * speed_cap * 0.72
+            radial_error = np.abs(radial - desired_radial) / speed_cap
+            near_factor = np.clip((88.0 - gap) / 58.0, 0.0, 1.0)
+            drift_error = (tangent / speed_cap) * near_factor
+            quality = np.clip(1.0 - 0.65 * radial_error - 0.45 * drift_error, 0.0, 1.0)
+            active = gap < 100.0
+            out[rows, idx] += (active * quality * 0.018).astype(np.float32)
+        return out
+
+
 class SkillTracker:
     """Measures concrete weak points on every training step and picks the weakest
     skill for the next curriculum block. It returns zero reward: metrics never
@@ -292,6 +395,7 @@ class SkillTracker:
         self.scores = {
             "control": 0.0, "attack": 0.0, "defense": 0.0,
             "positioning": 0.0, "passing": 0.0, "spacing": 0.0,
+            "pressure": 0.0, "prediction": 0.0, "stability": 0.0,
         }
         self.samples = {key: 0 for key in self.scores}
         self.touch = TouchReward()
@@ -302,6 +406,9 @@ class SkillTracker:
         self.align = AlignBallGoal(defense=1.0, offense=0.0)
         self.crowding = CrowdingPenalty(crowd_dist=95.0)
         self.goals = GoalReward()
+        self.pressure = PressureReward()
+        self.prediction = BallPredictionReward()
+        self.motion = MotionControlReward()
 
     def reset(self, state):
         # CurriculumReward resets every tier; metrics persist across episode resets.
@@ -335,6 +442,9 @@ class SkillTracker:
         goal = self._red_mean(np.maximum(self.goals.get_rewards(state, prev, terminated, truncated), 0.0), red)
         alignment = self._red_mean(self.align.get_rewards(state, prev, terminated, truncated), red)
         crowd_penalty = self._red_mean(self.crowding.get_rewards(state, prev, terminated, truncated), red)
+        pressure = self._red_mean(self.pressure.get_rewards(state, prev, terminated, truncated), red)
+        prediction = self._red_mean(self.prediction.get_rewards(state, prev, terminated, truncated), red)
+        stability = self._red_mean(self.motion.get_rewards(state, prev, terminated, truncated), red)
 
         current = {
             "control": min(1.0, touch / 0.055),
@@ -343,6 +453,9 @@ class SkillTracker:
             "positioning": min(1.0, support / 0.62),
             "passing": min(1.0, pass_rate / 0.075),
             "spacing": float(np.clip(1.0 + crowd_penalty / 1.5, 0.0, 1.0)),
+            "pressure": float(np.clip(pressure / 0.025, 0.0, 1.0)),
+            "prediction": float(np.clip(prediction / 0.012, 0.0, 1.0)),
+            "stability": float(np.clip(stability / 0.018, 0.0, 1.0)),
         }
         for key, value in current.items():
             self.scores[key] = (1.0 - self.alpha) * self.scores[key] + self.alpha * value
@@ -360,6 +473,9 @@ class SkillTracker:
             "positioning": 3,
             "passing": 3,
             "spacing": 3,
+            "pressure": 2,
+            "prediction": 2,
+            "stability": 0,
         }[skill]
         return focus, skill
 
@@ -435,6 +551,8 @@ FOCUS_STAGES = [
         (CrowdingPenalty(crowd_dist=95.0), 0.10),
         (OffBallSupportReward(), 0.20),
         (PassCompletionReward(), 0.45),
+        (MotionControlReward(), 0.45),
+        (BallPredictionReward(), 0.30),
     ]),
     ("attack", [
         (skill_tracker, 0.0),
@@ -449,6 +567,7 @@ FOCUS_STAGES = [
         (PassCompletionReward(), 0.75),
         (ControlledReleaseReward(), 0.28),
         (CornerAttackReward(), 0.10),
+        (BallPredictionReward(), 0.25),
     ]),
     ("defense", [
         (skill_tracker, 0.0),
@@ -456,9 +575,11 @@ FOCUS_STAGES = [
             (VelocityPlayerToBall(), 0.85), (TouchReward(), 0.75),
             (AlignBallGoal(defense=1.0, offense=0.0), 0.8),
             (VelocityBallToGoal(attacked=False), -0.8), (GoalReward(), 5.0),
+            (PressureReward(), 0.70), (BallPredictionReward(), 0.55),
         ), selflessness=0.60), 1.0),
         (CrowdingPenalty(crowd_dist=95.0), 0.10),
         (OffBallSupportReward(), 0.20),
+        (MotionControlReward(), 0.30),
     ]),
     ("complete-play", [
         (skill_tracker, 0.0),
@@ -469,12 +590,14 @@ FOCUS_STAGES = [
             (GoalReward(), 5.0),
             (PowerShotReward(), 0.30), (BreakawayReward(), 0.25),
             (AlignBallGoal(), 0.25),
+            (PressureReward(), 0.45), (BallPredictionReward(), 0.40),
         ), selflessness=0.70), 1.0),
         (CrowdingPenalty(crowd_dist=95.0), 0.12),
         (OffBallSupportReward(), 0.35),
         (PassCompletionReward(), 0.60),
         (ControlledReleaseReward(), 0.32),
         (CornerAttackReward(), 0.12),
+        (MotionControlReward(), 0.40),
     ]),
 ]
 
@@ -929,6 +1052,8 @@ def persist_checkpoint_branch() -> None:
     target = Path(worktree) / "simulator" / "checkpoints" / "latest.pt"
     target.parent.mkdir(parents=True, exist_ok=True)
     source = checkpoint_file()
+    subprocess.run(["git", "-C", worktree, "fetch", "origin", "refs/heads/erv-training-checkpoints"], check=True)
+    subprocess.run(["git", "-C", worktree, "reset", "--hard", "FETCH_HEAD"], check=True)
     if source.exists():
         shutil.copy2(source, target)
     subprocess.run(["git", "-C", worktree, "add", "-A", "simulator/checkpoints/latest.pt"], check=True)
@@ -946,7 +1071,7 @@ def save_training_checkpoint(model: Policy, iteration: int) -> None:
         target = checkpoint_file()
         target.parent.mkdir(parents=True, exist_ok=True)
         torch.save({"iteration": int(iteration), "weights": model.state_dict()}, target)
-        if iteration > 0 and iteration % 50 == 0:
+        if iteration > 0 and iteration % 250 == 0:
             persist_checkpoint_branch()
         return
     if not PUSH_TOKEN:
@@ -1007,6 +1132,8 @@ def clear_training_checkpoint() -> None:
             target.unlink()
         worktree = os.getenv("ERV_CHECKPOINT_WORKTREE")
         if worktree:
+            subprocess.run(["git", "-C", worktree, "fetch", "origin", "refs/heads/erv-training-checkpoints"], check=True)
+            subprocess.run(["git", "-C", worktree, "reset", "--hard", "FETCH_HEAD"], check=True)
             branch_file = Path(worktree) / "simulator" / "checkpoints" / "latest.pt"
             if branch_file.exists():
                 branch_file.unlink()
