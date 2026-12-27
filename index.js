@@ -701,7 +701,7 @@ app.post("/api/simulator/stop",(req,res)=>proxySimulator("/stop","POST",req,res)
 app.get("/api/training/policy",async(_req,res)=>{
   if(dbReady){
     try{
-      const q=await pool.query("SELECT policy FROM public.erv_policy_artifacts ORDER BY id DESC LIMIT 1");
+      const q=await pool.query("SELECT policy FROM public.erv_policy_artifacts WHERE policy->>'deployment_gate_passed'='true' AND policy->>'obs_dim'='42' AND policy->>'obs_type'='shared-nearest' ORDER BY id DESC LIMIT 1");
       if(q.rows.length && q.rows[0].policy?.deployment_gate_passed===true)
         return res.json(q.rows[0].policy);
     }catch(error){console.error("Policy read error:",error.message)}
@@ -720,7 +720,7 @@ app.post("/api/training/policy",async(req,res)=>{
   const validEvaluation=policy?.deployment_gate_passed===true
     &&scores.every(Number.isFinite)&&candidateGoals.every(Number.isFinite)
     &&opponentGoals.every(Number.isFinite)
-    &&Math.min(...scores)>=-2&&scores.reduce((sum,value)=>sum+value,0)>=4;
+    &&Math.min(...scores)>=-2&&scores[0]>=0&&scores.reduce((sum,value)=>sum+value,0)>=4;
   if(!policy||policy.obs_dim!==42||policy.obs_type!=="shared-nearest"
     ||!policy.trunk0||!policy.trunk2||!policy.head_x||!policy.head_y||!policy.head_k
     ||!validEvaluation)
