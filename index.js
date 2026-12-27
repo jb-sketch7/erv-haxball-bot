@@ -312,17 +312,18 @@ function neuralAction(obs){
 function buildNeuralObservation(team,selfId,mine,mineVelocity,ball,ballVelocity,players){
  const sx=team===1?1:-1,px=Number(neuralPolicy.pos_coef?.[0])||1/440,py=Number(neuralPolicy.pos_coef?.[1])||1/187;
  const goalX=Number(neuralPolicy.goal_x)||370,targetX=sx*goalX;
- const velocity=v=>({x:(Number(v?.x)||0)/60*0.1,y:(Number(v?.y)||0)/60*0.1});
+ // HaxBall live coordinates are screen-down; HaxBallGym uses world-up.
+ const velocity=v=>({x:(Number(v?.x)||0)/60*0.1,y:-(Number(v?.y)||0)/60*0.1});
  const selfV=velocity(mineVelocity),ballV=velocity(ballVelocity);
  const others=Array.isArray(players)?players:[];
  if(neuralPolicy.obs_dim===16){
   const opp=others.filter(p=>p.team!==team&&p.pos).sort((a,b)=>dist(mine,a.pos)-dist(mine,b.pos))[0];
   const pos=opp?.pos||{x:0,y:0},v=velocity(opp?.velocity);
   return [
-   sx*mine.x*px,mine.y*py,sx*selfV.x,selfV.y,
-   sx*(ball.x-mine.x)*px,(ball.y-mine.y)*py,sx*ballV.x,ballV.y,
-   sx*(targetX-mine.x)*px,-mine.y*py,sx*(-targetX-mine.x)*px,-mine.y*py,
-   sx*(pos.x-mine.x)*px,(pos.y-mine.y)*py,sx*v.x,v.y
+   sx*mine.x*px,-mine.y*py,sx*selfV.x,selfV.y,
+   sx*(ball.x-mine.x)*px,-(ball.y-mine.y)*py,sx*ballV.x,ballV.y,
+   sx*(targetX-mine.x)*px,mine.y*py,sx*(-targetX-mine.x)*px,mine.y*py,
+   sx*(pos.x-mine.x)*px,-(pos.y-mine.y)*py,sx*v.x,v.y
   ];
  }
  const obs=[
@@ -340,7 +341,7 @@ function buildNeuralObservation(team,selfId,mine,mineVelocity,ball,ballVelocity,
    const p=group[i];
    if(!p){obs.push(0,0,0,0,0);continue}
    const v=velocity(p.velocity);
-   obs.push(sx*(p.pos.x-mine.x)*px,(p.pos.y-mine.y)*py,sx*v.x,v.y,1);
+   obs.push(sx*(p.pos.x-mine.x)*px,-(p.pos.y-mine.y)*py,sx*v.x,v.y,1);
   }
  }
  return obs;
@@ -510,7 +511,7 @@ function think(r){
         ball,ballV,tacticalPlayers
       ));
       const mirrorX=team===1?1:-1;
-      const candidate={x:learned.dx*mirrorX,y:learned.dy};
+      const candidate={x:learned.dx*mirrorX,y:-learned.dy};
       const dot=candidate.x*tacticalMove.x+candidate.y*tacticalMove.y;
       const magnitude=Math.hypot(candidate.x,candidate.y);
       // The learned policy can refine an off-ball run only when it agrees with
