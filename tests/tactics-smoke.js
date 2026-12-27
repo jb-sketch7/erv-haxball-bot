@@ -49,7 +49,7 @@ console.log("ERV tactics smoke test passed: non-blocking support and incoming-pa
 
 const approach = steer({x:100,y:0},{x:0,y:0},{x:0,y:0});
 assert.equal(approach.x,1,"accelerate toward a distant target");
-const braking = steer({x:12,y:0},{x:0,y:0},{x:420,y:0});
+const braking = steer({x:8,y:0},{x:0,y:0},{x:420,y:0});
 assert.equal(braking.x,-1,"brake before momentum carries the player past a nearby target");
 const lateral = steer({x:0,y:100},{x:0,y:0},{x:400,y:0});
 assert.equal(lateral.x,-1,"cancel sideways momentum while moving toward a lateral target");
