@@ -127,6 +127,112 @@ class PassCompletionReward:
         return out
 
 
+class ControlledReleaseReward:
+    """Reward a kick only when the same team regains control after the ball travels."""
+    def __init__(self, release_dist: float = 42.0, regain_dist: float = 31.0,
+                 min_travel: float = 52.0, max_age: int = 30):
+        self.release_dist = release_dist
+        self.regain_dist = regain_dist
+        self.min_travel = min_travel
+        self.max_age = max_age
+        self.pending_team = None
+        self.pending_carrier = None
+        self.pending_start = None
+        self.pending_peak = None
+        self.pending_age = None
+
+    def reset(self, state):
+        n = state.n_envs
+        self.pending_team = np.full(n, -1, dtype=np.int64)
+        self.pending_carrier = np.full(n, -1, dtype=np.int64)
+        self.pending_start = np.zeros((n, 2), dtype=np.float64)
+        self.pending_peak = np.zeros(n, dtype=np.float64)
+        self.pending_age = np.zeros(n, dtype=np.int64)
+
+    def get_rewards(self, state, prev, terminated, truncated):
+        out = np.zeros((state.n_envs, state.n_players), dtype=np.float32)
+        if prev is None:
+            return out
+        if self.pending_team is None or len(self.pending_team) != state.n_envs:
+            self.reset(state)
+        rows = np.arange(state.n_envs)
+        before = np.linalg.norm(prev.ball_pos[:, None, :] - prev.player_pos, axis=-1)
+        after = np.linalg.norm(state.ball_pos[:, None, :] - state.player_pos, axis=-1)
+        before_owner = before.argmin(axis=1)
+        after_owner = after.argmin(axis=1)
+        before_gap = before[rows, before_owner]
+        after_gap = after[rows, after_owner]
+        ball_step = np.linalg.norm(state.ball_pos - prev.ball_pos, axis=-1)
+        pending = self.pending_team >= 0
+        self.pending_age[pending] += 1
+        current_carrier_gap = after[rows, np.clip(self.pending_carrier, 0, state.n_players - 1)]
+        launched = (before_gap < 32.0) & (current_carrier_gap > self.release_dist) & (ball_step > 24.0)
+        if np.any(launched):
+            idx = rows[launched]
+            self.pending_team[launched] = prev.team[idx, before_owner[launched]]
+            self.pending_carrier[launched] = before_owner[launched]
+            self.pending_start[launched] = prev.ball_pos[launched]
+            self.pending_peak[launched] = ball_step[launched]
+            self.pending_age[launched] = 0
+        pending = self.pending_team >= 0
+        displacement = np.linalg.norm(state.ball_pos - self.pending_start, axis=-1)
+        self.pending_peak[pending] = np.maximum(self.pending_peak[pending], displacement[pending])
+        owner_team = state.team[rows, after_owner]
+        controlled = after_gap < self.regain_dist
+        regained = (pending & controlled & (owner_team == self.pending_team)
+                    & (self.pending_peak >= self.min_travel))
+        if np.any(regained):
+            idx = rows[regained]
+            receiver = after_owner[regained]
+            passer = self.pending_carrier[regained]
+            out[idx, receiver] += 1.1
+            different_player = receiver != passer
+            if np.any(different_player):
+                out[idx[different_player], passer[different_player]] += 0.35
+        lost = pending & controlled & (owner_team != self.pending_team)
+        expired = pending & (self.pending_age > self.max_age)
+        scored = state.scored != -1
+        clear = regained | lost | expired | scored
+        self.pending_team[clear] = -1
+        self.pending_carrier[clear] = -1
+        self.pending_peak[clear] = 0.0
+        self.pending_age[clear] = 0
+        return out
+
+
+class CornerAttackReward:
+    """Reward the carrier for controlled forward/inward movement from an attacking corner."""
+    def get_rewards(self, state, prev, terminated, truncated):
+        n, p = state.n_envs, state.n_players
+        hx, hy = 420.0, 187.0
+        walls = getattr(state, "walls", None)
+        if walls is not None and len(walls):
+            points = np.asarray(walls, dtype=np.float64).reshape(-1, 2)
+            points = points[np.isfinite(points).all(axis=1)]
+            real = points[np.max(np.abs(points), axis=1) < 1500.0] if len(points) else points
+            if len(real):
+                bounds = np.max(np.abs(real), axis=0)
+                hx, hy = float(bounds[0]), float(bounds[1])
+        d_ball = np.linalg.norm(state.ball_pos[:, None, :] - state.player_pos, axis=-1)
+        same = state.team[:, :, None] == state.team[:, None, :]
+        own_dist = np.where(same, d_ball[:, None, :], np.inf)
+        carrier = own_dist.argmin(axis=-1)
+        is_carrier = carrier == np.arange(p)[None, :]
+        attacked = state.goal_center(attacked=True)
+        goal_gap = np.linalg.norm(attacked - state.ball_pos[:, None, :], axis=-1)
+        attack_sign = np.sign(attacked[..., 0] - state.ball_pos[:, None, 0])
+        near_side = np.abs(state.ball_pos[:, 1])[:, None] > hy * 0.62
+        advanced = goal_gap < hx * 0.58
+        goalward = state.ball_vel[:, 0, None] * attack_sign
+        inward = -np.sign(state.ball_pos[:, 1, None]) * state.ball_vel[:, 1, None]
+        scale = max(float(getattr(state, "player_max_speed", 0.0)), 1.0)
+        movement = (0.7 * np.clip(goalward / scale, 0.0, 1.2)
+                    + 0.3 * np.clip(inward / scale, 0.0, 1.0))
+        controlled = d_ball < 31.0
+        active = (is_carrier & controlled & near_side & advanced).astype(np.float32)
+        return active * movement.astype(np.float32)
+
+
 class SkillTracker:
     """Measures concrete weak points on every training step and picks the weakest
     skill for the next curriculum block. It returns zero reward: metrics never
@@ -233,6 +339,8 @@ FOCUS_STAGES = [
         (CrowdingPenalty(crowd_dist=95.0), 0.10),
         (OffBallSupportReward(), 0.30),
         (PassCompletionReward(), 0.75),
+        (ControlledReleaseReward(), 0.28),
+        (CornerAttackReward(), 0.10),
     ]),
     ("defense", [
         (skill_tracker, 0.0),
@@ -255,6 +363,8 @@ FOCUS_STAGES = [
         (CrowdingPenalty(crowd_dist=95.0), 0.12),
         (OffBallSupportReward(), 0.35),
         (PassCompletionReward(), 0.60),
+        (ControlledReleaseReward(), 0.32),
+        (CornerAttackReward(), 0.12),
     ]),
 ]
 
@@ -497,32 +607,47 @@ def chase_actions(state, blue_slots: np.ndarray, n_envs: int) -> np.ndarray:
 
 
 @torch.no_grad()
-def evaluate(model: Policy, n_envs: int = 6, decisions: int = 220) -> tuple[int, int]:
-    # A candidate must hold up across every supported team size, not only 4v4.
-    tracking_was_enabled = skill_tracker.enabled
+def evaluate(
+    model: Policy, opponent: Policy, n_envs: int = 6, decisions: int = 300
+) -> dict[str, dict[str, int]]:
+    """Compare a candidate with a frozen previous policy, swapping sides in every format."""
+    was_enabled = skill_tracker.enabled
     skill_tracker.enabled = False
-    red_goals = blue_goals = 0
-    for n_red, n_blue in ((1, 1), (2, 2), (3, 3), (4, 4)):
-        n_players = n_red + n_blue
-        env = make_env(n_envs, n_red, n_blue)
-        obs = env.reset()
-        teams = env.engine._teams.reshape(-1)
-        red_idx = np.flatnonzero(teams == RED)
-        blue_idx = np.flatnonzero(teams == BLUE)
-        for _ in range(decisions):
-            flat = obs.reshape(n_envs * n_players, 42)
-            red_actions = model.deterministic(torch.as_tensor(flat[red_idx], dtype=torch.float32))
-            acts = np.zeros((n_envs * n_players, 3), dtype=np.int64)
-            acts[red_idx] = red_actions
-            acts[blue_idx] = chase_actions(
-                env.prev_state, np.arange(n_red, n_players), n_envs
-            ).reshape(-1, 3)
-            obs, _, _, _ = env.step(acts.reshape(n_envs, n_players, 3))
-            scored = env.prev_state.scored
-            red_goals += int(np.count_nonzero(scored == BLUE))
-            blue_goals += int(np.count_nonzero(scored == RED))
-    skill_tracker.enabled = tracking_was_enabled
-    return red_goals, blue_goals
+    metrics: dict[str, dict[str, int]] = {}
+    try:
+        for n_red, n_blue in ((1, 1), (2, 2), (3, 3), (4, 4)):
+            n_players = n_red + n_blue
+            candidate_goals = opponent_goals = 0
+            for candidate_team in (RED, BLUE):
+                env = make_env(n_envs, n_red, n_blue)
+                obs = env.reset()
+                env.reward_fn.set_level(len(FOCUS_STAGES) - 1)
+                teams = env.engine._teams.reshape(-1)
+                red_idx = np.flatnonzero(teams == RED)
+                blue_idx = np.flatnonzero(teams == BLUE)
+                candidate_idx = red_idx if candidate_team == RED else blue_idx
+                opponent_idx = blue_idx if candidate_team == RED else red_idx
+                conceded_by_opponent = BLUE if candidate_team == RED else RED
+                for _ in range(decisions):
+                    flat = obs.reshape(n_envs * n_players, 42)
+                    tensor = torch.as_tensor(flat, dtype=torch.float32, device=DEVICE)
+                    candidate_actions = model.deterministic(tensor[candidate_idx])
+                    opponent_actions = opponent.deterministic(tensor[opponent_idx])
+                    actions = np.zeros((n_envs * n_players, 3), dtype=np.int64)
+                    actions[candidate_idx] = candidate_actions
+                    actions[opponent_idx] = opponent_actions
+                    obs, _, _, _ = env.step(actions.reshape(n_envs, n_players, 3))
+                    scored = env.prev_state.scored
+                    candidate_goals += int(np.count_nonzero(scored == conceded_by_opponent))
+                    opponent_goals += int(np.count_nonzero(scored == candidate_team))
+            metrics[f"{n_red}v{n_blue}"] = {
+                "candidate_goals": candidate_goals,
+                "opponent_goals": opponent_goals,
+                "net": candidate_goals - opponent_goals,
+            }
+    finally:
+        skill_tracker.enabled = was_enabled
+    return metrics
 
 
 def train_loop() -> None:
