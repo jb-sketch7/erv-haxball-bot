@@ -5,7 +5,9 @@
   "description": "ERV Bot — autonomous team-playing HaxBall client",
   "main": "index.js",
   "scripts": {
-    "start": "node index.js"
+    "start": "node index.js",
+    "test": "node tests/tactics-smoke.js",
+    "prestart": "npm test"
   },
   "engines": {
     "node": ">=20"
