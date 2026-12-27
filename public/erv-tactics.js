@@ -1139,6 +1139,18 @@
         planCount += dribbleOptions.length + (bestSelfPass ? 39 : 0) + (bestFeint ? 12 : 0) + (wallSelfPass ? 2 : 0);
       }
 
+      // Safety guard: near our own goal, never deliberately kick back toward it.
+      // Replace a backward aim with a forward clearance into open central space.
+      const ownGoalwardAim = (aimPoint.x - ball.x) * attack < -12;
+      if (ownGoalDepth < 250 && ownGoalwardAim) {
+        aimPoint = {
+          x: boundX(ball.x + attack * 220, 25),
+          y: boundY(ball.y === 0 ? 0 : -Math.sign(ball.y) * Math.min(105, activeBounds.halfY * 0.52), 18)
+        };
+        role = "own-goal-clear";
+        reason = "despeje de seguridad: no devolver la pelota hacia el propio arco";
+      }
+
       // Do not collide/body the defender. Get to the correct side of the ball
       // so the kick impulse sends it toward the chosen target.
       const aim = unit(aimPoint.x - ball.x, aimPoint.y - ball.y);
