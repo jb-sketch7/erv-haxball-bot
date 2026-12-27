@@ -1,0 +1,22 @@
+name: Test ERV tactics
+
+on:
+  push:
+    paths:
+      - "public/erv-tactics.js"
+      - "tests/**"
+      - ".github/workflows/test-erv-tactics.yml"
+  workflow_dispatch:
+
+jobs:
+  tactics:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Check JavaScript syntax
+        run: node --check public/erv-tactics.js
+      - name: Test non-blocking support and pass reception
+        run: node tests/tactics-smoke.js
