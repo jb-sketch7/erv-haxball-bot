@@ -19,6 +19,8 @@
   // Keep each bot's support lane stable across ticks. ETA estimates fluctuate
   // around collisions; without slot memory teammates swap lanes and bunch up.
   const supportSlotMemory = new Map();
+  const possessionMemory = new Map();
+  const feintSequenceMemory = new Map();
   const PLAYER_ACCEL = 0.1;
   const PLAYER_DAMPING = 0.96;
   const PLAYER_MAX_SPEED = PLAYER_ACCEL * PLAYER_DAMPING / (1 - PLAYER_DAMPING);
@@ -267,10 +269,40 @@
       gap: dist(predictPlayer(p, 0.08), ballNow)
     })).sort((a, b) => a.gap - b.gap);
     const closest = closestAll[0] || null;
-    const owner = closest && closest.gap < 34 ? {
-      ...closest.player,
-      future: predictPlayer(closest.player, 0.12),
-      gap: closest.gap
+    // Possession must not flip to a defender merely because their disc is a
+    // few units closer during body contact. Keep the previous carrier briefly
+    // while they remain in touch range; release immediately when the ball is
+    // clearly won or the previous carrier is no longer close.
+    const possessionKey = String(team) + ":" + String(selfId);
+    const possessionNow = Date.now();
+    const previousPossession = possessionMemory.get(possessionKey);
+    const previousPlayer = previousPossession
+      ? [...own, ...opponents].find(p =>
+          String(p.id) === String(previousPossession.id)
+          && p.team === previousPossession.team)
+      : null;
+    const previousGap = previousPlayer
+      ? dist(predictPlayer(previousPlayer, 0.08), ballNow) : Infinity;
+    let selectedOwner = closest && closest.gap < 34 ? closest : null;
+    if (previousPossession && possessionNow - previousPossession.at <= 180
+      && previousPlayer && previousGap < 40
+      && (!selectedOwner || selectedOwner.player.id === previousPlayer.id
+        || selectedOwner.gap + 16 >= previousGap)) {
+      selectedOwner = {player: previousPlayer, gap: previousGap};
+    }
+    if (selectedOwner && selectedOwner.gap < 40) {
+      possessionMemory.set(possessionKey, {
+        id: selectedOwner.player.id,
+        team: selectedOwner.player.team,
+        at: possessionNow
+      });
+    } else if (previousPossession && possessionNow - previousPossession.at > 180) {
+      possessionMemory.delete(possessionKey);
+    }
+    const owner = selectedOwner && selectedOwner.gap < 40 ? {
+      ...selectedOwner.player,
+      future: predictPlayer(selectedOwner.player, 0.12),
+      gap: selectedOwner.gap
     } : null;
     const oursHaveBall = Boolean(owner && owner.team === team);
     const theyHaveBall = Boolean(owner && owner.team !== team);
@@ -1031,13 +1063,36 @@
           && bestFeint.lane > 25 && bestFeint.exitSpace > 54
           && bestFeint.score > bestCarry.score + 22
           && (!bestSelfPass || bestFeint.score > bestSelfPass.score + 8);
-        if (smartFeintGood) {
-          aimPoint = bestFeint.exit;
-          role = "feinting";
-          reason = "amague de cuerpo y salida diagonal por el lado opuesto al cierre del defensor";
-          prediction.feintExit = bestFeint.exit;
-          prediction.feintSide = bestFeint.side;
-          prediction.feintSpace = Math.round(bestFeint.exitSpace);
+        let feintSequence = feintSequenceMemory.get(slotKey);
+        if (feintSequence && slotNow - feintSequence.startedAt > 520) {
+          feintSequenceMemory.delete(slotKey);
+          feintSequence = null;
+        }
+        if (smartFeintGood && !feintSequence) {
+          feintSequence = {
+            startedAt: slotNow,
+            fakePoint: bestFeint.fakePoint,
+            exit: bestFeint.exit,
+            side: bestFeint.side,
+            space: bestFeint.exitSpace
+          };
+          feintSequenceMemory.set(slotKey, feintSequence);
+        }
+        if (feintSequence) {
+          const phase = slotNow - feintSequence.startedAt;
+          if (phase < 115) {
+            aimPoint = feintSequence.fakePoint;
+            role = "feint-fake";
+            reason = "primer movimiento del amague: vender la salida hacia un lado";
+          } else {
+            aimPoint = feintSequence.exit;
+            role = "feint-exit";
+            reason = "cambio de dirección después del amague para superar al defensor";
+          }
+          prediction.feintExit = feintSequence.exit;
+          prediction.feintSide = feintSequence.side;
+          prediction.feintPhase = phase < 115 ? "fake" : "exit";
+          prediction.feintSpace = Math.round(feintSequence.space);
         } else if (directSelfPassGood
           && (bestSelfPass.score > bestCarry.score + 8 || oneVsOneEscape)) {
           aimPoint = bestSelfPass.end;
