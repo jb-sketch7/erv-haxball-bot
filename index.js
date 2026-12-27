@@ -2,7 +2,7 @@ const express = require("express");
 const { Pool } = require("pg");
 const path = require("path");
 const app = express();
-app.use(express.json({limit:"100kb"}));
+app.use(express.json({limit:"5mb"}));
 app.use(express.static(path.join(__dirname, "public")));
 const pool = process.env.DATABASE_URL ? new Pool({
   connectionString: process.env.DATABASE_URL,
@@ -26,6 +26,14 @@ async function initDatabase() {
   `);
   await pool.query("CREATE INDEX IF NOT EXISTS erv_training_events_session_idx ON public.erv_training_events (session_id, created_at DESC)");
   await pool.query("CREATE INDEX IF NOT EXISTS erv_training_events_type_idx ON public.erv_training_events (event_type, created_at DESC)");
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS public.erv_policy_artifacts (
+      id BIGSERIAL PRIMARY KEY,
+      policy JSONB NOT NULL,
+      source TEXT NOT NULL DEFAULT 'self-play',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
   dbReady = true;
   console.log("ERV training database ready");
 }
@@ -77,7 +85,16 @@ main>.hint{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
 <button id="join" type="submit">Join room</button><button id="stop" type="button">Disconnect</button>
 </form>
 <div class="status" id="status">Ready. Use only your own rooms, private rooms, or rooms where you have the host’s permission.</div>
-<section class="training" id="trainingCenter"><h2>Neural model and match data</h2><label for="mode">Playing mode</label><select id="mode" disabled><option value="play" selected>Play with saved tactics · recording off</option></select><div class="metrics" id="samples">Loading knowledge...</div><div class="metrics" id="analysis">ERV will use its saved knowledge to make decisions.</div><div class="hint">ERV uses its tactical planner for movement, defending, passing, and shooting. The PPO model is still being evaluated and will not control live matches until it passes real-world tests. Neon stores match history; it does not train model weights by itself.</div></section><section class="training"><h2>ERV country</h2><label for="countrySelect">Selected country</label><select id="countrySelect"></select><div class="country-current" id="countryCurrent">🇦🇷 Argentina</div><div class="country-note" id="countryNote">The flag is sent to HaxBall as a two-letter country code. If ERV is already connected, disconnect and rejoin to apply the change.</div></section><section class="training"><h2>HaxBall chat</h2><label for="chatMessage">Message to send in the room</label><input id="chatMessage" maxlength="200" placeholder="Enter the message you want ERV to send..." autocomplete="off"><button id="sendChat" type="button">Send to chat</button><div class="hint" id="chatStatus">Connect ERV to a room before sending messages.</div></section><div class="hint">ERV connects from this browser. Keep this tab open while it is playing. Closing the tab disconnects the bot.</div>
+<section class="training" id="trainingCenter"><h2>Neural model and match data</h2><label for="mode">Playing mode</label><select id="mode" disabled><option value="play" selected>Play with saved tactics · recording off</option></select><div class="metrics" id="samples">Loading knowledge...</div><div class="metrics" id="analysis">ERV will use its saved knowledge to make decisions.</div><div class="hint">ERV uses its tactical planner for movement, defending, passing, and shooting. The PPO model is still being evaluated and will not control live matches until it passes real-world tests. Neon stores match history; it does not train model weights by itself.</div></section><section class="training" id="simulationCenter">
+<h2>SELF-PLAY SIMULATOR</h2>
+<div class="hint">Native HaxBall physics · 4v4 self-play · one shared policy supports 1v1–4v4.</div>
+<div class="metrics" id="simStatus">Checking simulator connection…</div>
+<div class="metrics" id="simMetrics">Training runs separately from live matches. Normal matches never learn automatically.</div>
+<button id="simStart" type="button">Start self-play training</button>
+<button id="simStop" type="button" disabled>STOP TRAINING</button>
+<div class="hint">Keep this panel open during training. Use STOP to end the current rollout safely and publish the best evaluated policy.</div>
+</section>
+<section class="training"><h2>ERV country</h2><label for="countrySelect">Selected country</label><select id="countrySelect"></select><div class="country-current" id="countryCurrent">🇦🇷 Argentina</div><div class="country-note" id="countryNote">The flag is sent to HaxBall as a two-letter country code. If ERV is already connected, disconnect and rejoin to apply the change.</div></section><section class="training"><h2>HaxBall chat</h2><label for="chatMessage">Message to send in the room</label><input id="chatMessage" maxlength="200" placeholder="Enter the message you want ERV to send..." autocomplete="off"><button id="sendChat" type="button">Send to chat</button><div class="hint" id="chatStatus">Connect ERV to a room before sending messages.</div></section><div class="hint">ERV connects from this browser. Keep this tab open while it is playing. Closing the tab disconnects the bot.</div>
 </main>
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/json5.min.js"></script>
 <script src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/pako-jszip.min.js"></script>
@@ -158,7 +175,7 @@ function registerKickPassRequest(r,id,inputValue){
 }
 let neuralPolicy=null,neuralPolicyStatus='loading';
 let neuralLastAction={dx:0,dy:0,kick:false,valid:false};
-fetch('/erv-policy.json',{cache:'no-store'}).then(response=>{
+fetch('/api/training/policy',{cache:'no-store'}).then(response=>{
  if(!response.ok)throw new Error('HTTP '+response.status);
  return response.json();
 }).then(policy=>{
@@ -179,6 +196,33 @@ const previousPlayers=new Map();let previousBall=null,lastPossessor=null,lastDri
 function updateLearningStats(){const rate=learned.passes?Math.round(learned.completedPasses/learned.passes*100):0;document.getElementById('samples').textContent=learned.observations+' observations · '+learned.passes+' passes ('+rate+'% completed) · '+learned.dribbles+' dribbles · '+learned.turnovers+' turnovers · '+uploadedCount+' events in Neon · '+(patternMemory?patternMemory.count():0)+' live patterns · '+remotePatternCount+' pattern types in Neon'}
 async function loadRemoteKnowledge(){try{const r=await fetch('/api/training/knowledge');if(!r.ok)return;const d=await r.json(),v=d.stats||{};learned.observations=Number(v.observations)||0;learned.passes=Number(v.passes)||0;learned.completedPasses=Number(v.completedPasses)||0;learned.dribbles=Number(v.dribbles)||0;learned.turnovers=Number(v.turnovers)||0;uploadedCount=Number(d.total)||0;const pr=await fetch('/api/training/patterns');if(pr.ok){const pd=await pr.json();remotePatternCount=Number(pd.totalSamples)||0;}lastRemoteLoad=Date.now();updateLearningStats();document.getElementById('analysis').textContent='Existing match history loaded read-only. New match recording and learning are disabled.'}catch(e){console.warn('Could not load remote match history',e)}}
 loadRemoteKnowledge();
+async function refreshSimulator(){
+ try{
+  const response=await fetch('/api/simulator/status',{cache:'no-store'});
+  const data=await response.json();
+  const running=['starting','running','stopping'].includes(data.state);
+  $('simStatus').textContent='Simulator: '+(data.state||'unavailable')+' · '+(data.message||'');
+  $('simMetrics').textContent='Iteration: '+(data.iteration||0)+' · best vs chase: '+(data.best_score??'—')+' · last evaluation: '+(data.red_goals??0)+':'+(data.blue_goals??0)+' · '+(data.team_size||'4v4');
+  $('simStart').disabled=running;
+  $('simStop').disabled=!running;
+ }catch(error){
+  $('simStatus').textContent='Simulator unavailable: '+(error?.message||String(error));
+  $('simStart').disabled=false;$('simStop').disabled=true;
+ }
+}
+$('simStart').addEventListener('click',async()=>{
+ $('simStart').disabled=true;$('simStatus').textContent='Requesting self-play session…';
+ try{const response=await fetch('/api/simulator/start',{method:'POST'});const data=await response.json();if(!response.ok)throw new Error(data.error||data.detail||('HTTP '+response.status));}
+ catch(error){$('simStatus').textContent='Could not start: '+(error?.message||String(error))}
+ await refreshSimulator();
+});
+$('simStop').addEventListener('click',async()=>{
+ $('simStop').disabled=true;$('simStatus').textContent='Stopping safely…';
+ try{const response=await fetch('/api/simulator/stop',{method:'POST'});const data=await response.json();if(!response.ok)throw new Error(data.error||data.detail||('HTTP '+response.status));}
+ catch(error){$('simStatus').textContent='Could not stop: '+(error?.message||String(error))}
+ await refreshSimulator();
+});
+refreshSimulator();setInterval(refreshSimulator,5000);
 const DATA_KEY='erv_training_examples_v1';
 const trainingQueue=[];
 const browserSessionId=(window.crypto&&crypto.randomUUID)?crypto.randomUUID():(Date.now()+'-'+Math.random().toString(36).slice(2));
@@ -615,7 +659,45 @@ window.addEventListener('beforeunload',()=>{try{pending?.cancel?.();joined?.leav
 </script></body></html>`;
 
 app.get("/bot",(_req,res)=>res.type("html").send(panel));
-app.get("/",(_req,res)=>res.type("html").send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ERV HAXBALL AI</title><style>*{box-sizing:border-box}body{margin:0;padding:22px;background:#0b1020;color:#edf2ff;font-family:Inter,system-ui,Arial}.wrap{max-width:1100px;margin:auto}.head{padding:8px 4px 20px}h1{margin:0;font-size:26px;letter-spacing:-.5px}.sub{color:#68736c;font-size:14px;margin-top:7px}.notice{margin-top:15px;padding:13px 15px;background:#f5f6f3;border:1px solid #d9dfd9;border-left:3px solid #8d6a35;color:#59635c;font-size:13px;line-height:1.55}.notice strong{color:#303b33}.bots{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:18px}.slot{min-width:0;border:1px solid #293653;border-radius:16px;overflow:hidden;background:#131b30}.slot h2{font-size:16px;margin:0;padding:14px 16px;border-bottom:1px solid #293653}.slot iframe{display:block;width:100%;height:1050px;border:0;background:#0b1020}@media(max-width:600px){body{padding:12px}.slot iframe{height:1050px}}</style></head><body><div class="wrap"><header class="head"><h1>ERV HAXBALL AI</h1><div class="sub">Experimental tool for private rooms and controlled testing.</div><div class="notice"><strong>Important:</strong> Do not use ERV in ranked matches or public rooms without authorization. Using bots may violate HaxBall or host rules and may result in removal or bans. Use it only in private rooms, test rooms, or rooms where you have permission.</div></header><div class="bots"><section class="slot"><h2>Bot 1</h2><iframe title="Bot 1 settings" src="/bot?slot=1"></iframe></section><section class="slot"><h2>Bot 2</h2><iframe title="Bot 2 settings" src="/bot?slot=2"></iframe></section><section class="slot"><h2>Bot 3</h2><iframe title="Bot 3 settings" src="/bot?slot=3"></iframe></section></div></div></body></html>`));
+app.get("/",(_req,res)=>res.type("html").send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ERV HAXBALL AI</title><style>*{box-sizing:border-box}body{margin:0;padding:22px;background:#0b1020;color:#edf2ff;font-family:Inter,system-ui,Arial}.wrap{max-width:1100px;margin:auto}.head{padding:8px 4px 20px}h1{margin:0;font-size:26px;letter-spacing:-.5px}.sub{color:#68736c;font-size:14px;margin-top:7px}.notice{margin-top:15px;padding:13px 15px;background:#f5f6f3;border:1px solid #d9dfd9;border-left:3px solid #8d6a35;color:#59635c;font-size:13px;line-height:1.55}.notice strong{color:#303b33}.bots{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:18px}.slot{min-width:0;border:1px solid #293653;border-radius:16px;overflow:hidden;background:#131b30}.slot h2{font-size:16px;margin:0;padding:14px 16px;border-bottom:1px solid #293653}.slot iframe{display:block;width:100%;height:1480px;border:0;background:#0b1020}@media(max-width:600px){body{padding:12px}.slot iframe{height:1480px}}</style></head><body><div class="wrap"><header class="head"><h1>ERV HAXBALL AI</h1><div class="sub">Experimental tool for private rooms and controlled testing.</div><div class="notice"><strong>Important:</strong> Do not use ERV in ranked matches or public rooms without authorization. Using bots may violate HaxBall or host rules and may result in removal or bans. Use it only in private rooms, test rooms, or rooms where you have permission.</div></header><div class="bots"><section class="slot"><h2>Bot 1</h2><iframe title="Bot 1 settings" src="/bot?slot=1"></iframe></section><section class="slot"><h2>Bot 2</h2><iframe title="Bot 2 settings" src="/bot?slot=2"></iframe></section><section class="slot"><h2>Bot 3</h2><iframe title="Bot 3 settings" src="/bot?slot=3"></iframe></section></div></div></body></html>`));
+async function proxySimulator(pathname,method,req,res){
+  if(method!=="GET"&&req.get("origin")!=="https://erv-haxball-bot.onrender.com")return res.status(403).json({ok:false,error:"origin_not_allowed"});
+  const base=String(process.env.ERV_SIMULATOR_URL||"").replace(/\\/+$/,"");
+  if(!base)return res.status(503).json({ok:false,error:"simulator_not_configured"});
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),12000);
+  try{
+    const response=await fetch(base+pathname,{method,headers:{"x-erv-control-token":process.env.ERV_SIM_CONTROL_TOKEN||""},signal:controller.signal});
+    const data=await response.json().catch(()=>({error:"invalid_simulator_response"}));
+    res.status(response.status).json(data);
+  }catch(error){res.status(502).json({ok:false,error:"simulator_unreachable",detail:error.message})}
+  finally{clearTimeout(timer)}
+}
+app.get("/api/simulator/status",(req,res)=>proxySimulator("/status","GET",req,res));
+app.post("/api/simulator/start",(req,res)=>proxySimulator("/start","POST",req,res));
+app.post("/api/simulator/stop",(req,res)=>proxySimulator("/stop","POST",req,res));
+
+app.get("/api/training/policy",async(_req,res)=>{
+  if(dbReady){
+    try{
+      const q=await pool.query("SELECT policy FROM public.erv_policy_artifacts ORDER BY id DESC LIMIT 1");
+      if(q.rows.length)return res.json(q.rows[0].policy);
+    }catch(error){console.error("Policy read error:",error.message)}
+  }
+  res.sendFile(path.join(__dirname,"public","erv-policy.json"));
+});
+app.post("/api/training/policy",async(req,res)=>{
+  const expected=process.env.ERV_SIM_PUSH_TOKEN;
+  if(!expected||req.get("x-erv-sim-token")!==expected)return res.status(401).json({ok:false,error:"unauthorized"});
+  if(!dbReady)return res.status(503).json({ok:false,error:"database_unavailable"});
+  const policy=req.body?.policy;
+  if(!policy||policy.obs_dim!==42||policy.obs_type!=="shared-nearest"||!policy.trunk0||!policy.trunk2||!policy.head_x||!policy.head_y||!policy.head_k)
+    return res.status(400).json({ok:false,error:"invalid_policy"});
+  try{
+    await pool.query("INSERT INTO public.erv_policy_artifacts (policy,source) VALUES ($1::jsonb,'self-play')",[JSON.stringify(policy)]);
+    res.json({ok:true,saved:true,name:policy.name||"ERV"});
+  }catch(error){console.error("Policy save error:",error.message);res.status(500).json({ok:false,error:"policy_save_failed"})}
+});
+
 app.get("/health",(_req,res)=>res.json({ok:true,bot:"ERV Bot",database:dbReady?"connected":(pool?"starting":"not_configured"),...client}));
 app.get("/api/training/knowledge",async(_req,res)=>{
   if(!dbReady)return res.status(503).json({ok:false,database:"unavailable"});
