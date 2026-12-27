@@ -55,3 +55,16 @@ const lateral = steer({x:0,y:100},{x:0,y:0},{x:400,y:0});
 assert.equal(lateral.x,-1,"cancel sideways momentum while moving toward a lateral target");
 assert.equal(lateral.y,1,"continue accelerating toward the target on the free axis");
 console.log("ERV steering smoke test passed: acceleration, predictive braking, and independent-axis control.");
+
+const duel = decide(input({
+  mine: { x: -20, y: 0 },
+  ball: { x: 0, y: 0 },
+  ballVelocity: { x: 0, y: 0 },
+  players: [
+    { id: 1, team: 1, pos: { x: -20, y: 0 }, velocity: { x: 0, y: 0 } },
+    { id: 2, team: 2, pos: { x: 72, y: 0 }, velocity: { x: 0, y: 0 } }
+  ]
+}));
+assert.ok(duel && duel.target && duel.role,
+  "1v1 pressure must evaluate feints and self-passes without crashing");
+console.log("ERV 1v1 pressure smoke test passed: feint/self-pass candidate evaluation.");
