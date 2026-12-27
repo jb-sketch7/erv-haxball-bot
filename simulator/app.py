@@ -996,9 +996,8 @@ def train_loop() -> None:
     torch.manual_seed(7)
     rng = np.random.default_rng(7)
 
-    # Keep one shared 42-feature policy while rotating the actual match format.
-    # Master 1v1 first, then broaden the same policy to team formats.
-    formats = [(1, 1)] * 40 + [(2, 2), (3, 3), (4, 4)]
+    # 60% of the 2,000-iteration curriculum is dedicated to 1v1.
+    formats = [(1, 1)] * 300 + [(2, 2)] * 100 + [(3, 3)] * 50 + [(4, 4)] * 50
     format_focus = {
         1: ["duel-control", "finishing", "interception", "complete-play"],
         2: ["ball-control", "attack-support", "cover-and-intercept", "team-play"],
@@ -1020,6 +1019,8 @@ def train_loop() -> None:
     # practice is restored separately and can never replace this baseline by itself.
     incumbent_state = copy.deepcopy(model.state_dict())
     resumed_iteration = load_training_checkpoint(model)
+    if GITHUB_TRAIN and resumed_iteration == 0:
+        pretrain_from_replay(model)
     opponent = Policy(obs_dim).to(DEVICE)
     optimizer = torch.optim.Adam(model.parameters(), lr=LR)
 
@@ -1044,7 +1045,7 @@ def train_loop() -> None:
         )
     env = seed_env
 
-    while not stop_event.is_set():
+    while not stop_event.is_set() and (MAX_ITERATIONS <= 0 or iteration < MAX_ITERATIONS):
         iteration += 1
         format_index = ((iteration - 1) // len(FOCUS_STAGES)) % len(formats)
         n_red, n_blue = formats[format_index]
@@ -1058,8 +1059,7 @@ def train_loop() -> None:
 
         # A fresh match batch per iteration guarantees that the format changes
         # instead of merely changing a label in the dashboard.
-        # Rotate real physics maps throughout the curriculum. The first 160
-        # iterations are dedicated to 1v1 (40 complete focus cycles).
+        # Rotate only Classic and Futsal throughout the full curriculum.
         stadium = STADIUMS[((iteration - 1) // len(FOCUS_STAGES)) % len(STADIUMS)]
         env = make_env(N_ENVS, n_red, n_blue, stadium=stadium)
         obs = env.reset()
@@ -1170,7 +1170,7 @@ def train_loop() -> None:
             message=checkpoint_message,
         )
 
-        if iteration >= 20 and iteration % 5 == 0:
+        if iteration >= 20 and iteration % EVAL_EVERY == 0:
             # Compare against the current best saved weights, never against a
             # weak chase-only opponent or an arbitrarily selected older snapshot.
             incumbent = Policy(obs_dim).to(DEVICE)
@@ -1179,7 +1179,11 @@ def train_loop() -> None:
                 iteration=iteration,
                 message=f"Iteration {iteration}: evaluating the candidate against the approved checkpoint across the supported maps and formats.",
             )
-            format_results = evaluate(model, incumbent, n_envs=4, decisions=180)
+            format_results = evaluate(
+                model, incumbent,
+                n_envs=int(os.getenv("ERV_EVAL_ENVS", "4")),
+                decisions=int(os.getenv("ERV_EVAL_DECISIONS", "180")),
+            )
             net = sum(item["net"] for item in format_results.values())
             candidate_goals = sum(item["candidate_goals"] for item in format_results.values())
             incumbent_goals = sum(item["opponent_goals"] for item in format_results.values())
@@ -1197,7 +1201,7 @@ def train_loop() -> None:
                 try:
                     push_policy(export_policy(best_model, seed_env, iteration, best_evaluation))
                     clear_training_checkpoint()
-                    publish_message = "candidate passed H2H in 1v1–4v4 and was published"
+                    publish_message = "candidate passed H2H on Classic/Futsal in 1v1–4v4 and was prepared for deployment"
                 except Exception as exc:
                     publish_message = f"candidate passed H2H; upload retry on STOP: {exc}"
             elif gate_passed:
@@ -1234,7 +1238,13 @@ def train_loop() -> None:
             update_status(message=f"Stopped; best evaluated policy upload failed: {exc}")
     else:
         update_status(message="Stopped before a full evaluation; the live saved policy was left unchanged.")
-    update_status(state="stopped", message=status.get("message", "Training stopped. Normal matches remain read-only."), iteration=iteration)
+    update_status(
+        state="stopped",
+        message=status.get("message", "Training stopped. Normal matches remain read-only."),
+        iteration=iteration,
+        target_iterations=MAX_ITERATIONS or None,
+        completed_target=(MAX_ITERATIONS > 0 and iteration >= MAX_ITERATIONS),
+    )
 
 
 @app.get("/health")
