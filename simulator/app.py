@@ -85,7 +85,7 @@ def make_env(n_envs: int, n_red: int = 4, n_blue: int = 4) -> Env:
         n_envs, n_red, n_blue, step_limit=2400, tick_skip=TICK_SKIP, stadium="classic"
     )
     obs_builder = SharedObs(k_team=3, k_opp=3, pos_coef="auto")
-    curriculum = CurriculumReward(FOCUS_STAGES)
+    curriculum = CurriculumReward([terms for _, terms in FOCUS_STAGES])
     return Env(
         engine=engine,
         obs_builder=obs_builder,
