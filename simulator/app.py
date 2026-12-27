@@ -148,6 +148,10 @@ class SkillTracker:
         self.crowding = CrowdingPenalty(crowd_dist=95.0)
         self.goals = GoalReward()
 
+    def reset(self, state):
+        # CurriculumReward resets every tier; metrics persist across episode resets.
+        pass
+
     def reset_metrics(self):
         for key in self.scores:
             self.scores[key] = 0.0
