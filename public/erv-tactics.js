@@ -466,7 +466,8 @@
         // Support players stay outside the opponent goal pocket. They must
         // offer a passing angle, not run into the net or obstruct a shot.
         const supportGoalLimit = theirGoal.x - attack * 108;
-        if ((spot.x - supportGoalLimit) * attack > 0) spot.x = supportGoalLimit;
+        if (Math.abs(spot.y) < activeBounds.goalHalf + 45
+          && (spot.x - supportGoalLimit) * attack > 0) spot.x = supportGoalLimit;
         const opponentSpace = closestDistance(opponents, spot, 0.28);
         const teammateSpace = own.filter(p => p.id !== selfId).reduce((m, p) =>
           Math.min(m, dist(predictPlayer(p, 0.28), spot)), 240);
