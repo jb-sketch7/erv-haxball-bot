@@ -202,7 +202,8 @@ async function refreshSimulator(){
   const running=['starting','running','stopping'].includes(data.state);
   $('simStatus').textContent='Simulator: '+(data.state||'unavailable')+' · '+(data.message||'');
   const skillScores=Object.entries(data.skill_scores||{}).map(([skill,score])=>skill+': '+Math.round(Number(score||0)*100)+'%').join(' · ');
-  $('simMetrics').textContent='Iteration: '+(data.iteration||0)+' · format: '+(data.format||'—')+' · focus: '+(data.focus||'—')+' · weakest: '+(data.weakest_skill||'—')+' · best vs chase: '+(data.best_score??'—')+' · last evaluation: '+(data.red_goals??0)+':'+(data.blue_goals??0)+' · '+(data.team_size||'1v1–4v4')+(skillScores?' · skills: '+skillScores:'');
+  const h2h=Object.entries(data.evaluation_by_format||{}).map(([mode,result])=>mode+' '+(Number(result.net)>=0?'+':'')+result.net).join(' · ');
+  $('simMetrics').textContent='Iteration: '+(data.iteration||0)+' · format: '+(data.format||'—')+' · focus: '+(data.focus||'—')+' · weakest: '+(data.weakest_skill||'—')+' · best H2H: '+(data.best_score??'—')+' · last H2H goals: '+(data.red_goals??0)+':'+(data.blue_goals??0)+' · gate: '+(data.deployment_gate_passed?'PASS':'not passed')+' · '+(data.team_size||'1v1–4v4')+(h2h?' · modes: '+h2h:'')+(skillScores?' · skills: '+skillScores:'');
   $('simStart').disabled=running;
   $('simStop').disabled=!running;
  }catch(error){
