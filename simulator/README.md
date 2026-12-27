@@ -25,6 +25,11 @@ Physics core: https://pypi.org/project/haxball-core/
 - Uses mixed tactical reset drills: passing/support, dribbling, breakaways, wall rebounds,
   wall self-passes, power shots and defensive recovery. Player IDs are randomized across
   carrier, support and cover starting positions on every drill reset.
+- A zero-weight skill monitor measures control, finishing/technique, defense, positioning,
+  pass completion and teammate crowding. After an initial sampling cycle, the next focus is
+  selected from the weakest measured skill instead of blindly following a fixed rotation.
+- The action space includes the third rapid-fire kick action so the policy can practice
+  timing it in wall/shot drills.
 - The 42-feature `SharedObs` representation is padded for every team size.
 - PPO uses the current candidate against a pool of earlier ERV policies; only the trained
   side contributes gradients in each rollout.
