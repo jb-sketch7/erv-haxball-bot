@@ -679,7 +679,7 @@ def chase_actions(state, blue_slots: np.ndarray, n_envs: int) -> np.ndarray:
 
 @torch.no_grad()
 def evaluate(
-    model: Policy, opponent: Policy, n_envs: int = 6, decisions: int = 300
+    model: Policy, opponent: Policy, n_envs: int = 8, decisions: int = 360
 ) -> dict[str, dict[str, int]]:
     """Compare a candidate with a frozen previous policy, swapping sides in every format."""
     was_enabled = skill_tracker.enabled
@@ -721,6 +721,25 @@ def evaluate(
     return metrics
 
 
+def evaluation_rank(results: dict[str, dict[str, int]] | None) -> tuple[int, int, int, int, int]:
+    """Rank validated checkpoints by total H2H first, then prioritize 1v1."""
+    if not results:
+        return (0, 0, 0, 0, 0)
+    keys = ("1v1", "2v2", "3v3", "4v4")
+    values = tuple(int(results.get(key, {}).get("net", -10**9)) for key in keys)
+    return (sum(values), *values)
+
+
+def evaluation_passes_gate(results: dict[str, dict[str, int]]) -> bool:
+    """A deployable policy must not regress 1v1 and must remain viable in every format."""
+    keys = ("1v1", "2v2", "3v3", "4v4")
+    try:
+        scores = [int(results[key]["net"]) for key in keys]
+    except (KeyError, TypeError, ValueError):
+        return False
+    return min(scores) >= -2 and scores[0] >= 0 and sum(scores) >= 4
+
+
 def train_loop() -> None:
     global worker
     torch.manual_seed(7)
@@ -749,7 +768,9 @@ def train_loop() -> None:
     opponent = Policy(obs_dim).to(DEVICE)
     optimizer = torch.optim.Adam(model.parameters(), lr=LR)
 
-    best_net = -10**9
+    # The loaded incumbent is the baseline. A passing candidate must BEAT it;
+    # merely passing the minimum gate is never enough to replace the best weights.
+    best_net = 0
     best_state = copy.deepcopy(model.state_dict())
     best_evaluation: dict[str, dict[str, int]] | None = None
     has_evaluated_checkpoint = False
@@ -885,9 +906,10 @@ def train_loop() -> None:
             candidate_goals = sum(item["candidate_goals"] for item in format_results.values())
             incumbent_goals = sum(item["opponent_goals"] for item in format_results.values())
             format_floor = min(item["net"] for item in format_results.values())
-            gate_passed = (format_floor >= -2 and net >= 4)
+            gate_passed = evaluation_passes_gate(format_results)
+            improves_incumbent = evaluation_rank(format_results) > evaluation_rank(best_evaluation)
             publish_message = "candidate rejected; incumbent policy kept"
-            if gate_passed:
+            if gate_passed and improves_incumbent:
                 best_net = net
                 best_state = copy.deepcopy(model.state_dict())
                 best_evaluation = format_results
@@ -899,6 +921,9 @@ def train_loop() -> None:
                     publish_message = "candidate passed H2H in 1v1–4v4 and was published"
                 except Exception as exc:
                     publish_message = f"candidate passed H2H; upload retry on STOP: {exc}"
+            elif gate_passed:
+                summary = ", ".join(f"{mode} {result['net']:+d}" for mode, result in format_results.items())
+                publish_message = f"passed the minimum gate but did not beat the best checkpoint (total {net:+d}; formats: {summary}); incumbent kept"
             else:
                 summary = ", ".join(f"{mode} {result['net']:+d}" for mode, result in format_results.items())
                 publish_message = f"rejected by H2H gate (total {net:+d}; formats: {summary})"
