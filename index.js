@@ -695,7 +695,8 @@ app.get("/api/training/policy",async(_req,res)=>{
   if(dbReady){
     try{
       const q=await pool.query("SELECT policy FROM public.erv_policy_artifacts ORDER BY id DESC LIMIT 1");
-      if(q.rows.length)return res.json(q.rows[0].policy);
+      if(q.rows.length && q.rows[0].policy?.deployment_gate_passed===true)
+        return res.json(q.rows[0].policy);
     }catch(error){console.error("Policy read error:",error.message)}
   }
   res.sendFile(path.join(__dirname,"public","erv-policy.json"));
@@ -705,8 +706,18 @@ app.post("/api/training/policy",async(req,res)=>{
   if(!expected||req.get("x-erv-sim-token")!==expected)return res.status(401).json({ok:false,error:"unauthorized"});
   if(!dbReady)return res.status(503).json({ok:false,error:"database_unavailable"});
   const policy=req.body?.policy;
-  if(!policy||policy.obs_dim!==42||policy.obs_type!=="shared-nearest"||!policy.trunk0||!policy.trunk2||!policy.head_x||!policy.head_y||!policy.head_k)
-    return res.status(400).json({ok:false,error:"invalid_policy"});
+  const formats=["1v1","2v2","3v3","4v4"];
+  const scores=formats.map(key=>Number(policy?.evaluation?.[key]?.net));
+  const candidateGoals=formats.map(key=>Number(policy?.evaluation?.[key]?.candidate_goals));
+  const opponentGoals=formats.map(key=>Number(policy?.evaluation?.[key]?.opponent_goals));
+  const validEvaluation=policy?.deployment_gate_passed===true
+    &&scores.every(Number.isFinite)&&candidateGoals.every(Number.isFinite)
+    &&opponentGoals.every(Number.isFinite)
+    &&Math.min(...scores)>=-2&&scores.reduce((sum,value)=>sum+value,0)>=4;
+  if(!policy||policy.obs_dim!==42||policy.obs_type!=="shared-nearest"
+    ||!policy.trunk0||!policy.trunk2||!policy.head_x||!policy.head_y||!policy.head_k
+    ||!validEvaluation)
+    return res.status(400).json({ok:false,error:"policy_failed_cross_format_gate"});
   try{
     await pool.query("INSERT INTO public.erv_policy_artifacts (policy,source) VALUES ($1::jsonb,'self-play')",[JSON.stringify(policy)]);
     res.json({ok:true,saved:true,name:policy.name||"ERV"});
