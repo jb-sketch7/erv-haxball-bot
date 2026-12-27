@@ -398,23 +398,28 @@ def chase_actions(state, blue_slots: np.ndarray, n_envs: int) -> np.ndarray:
 
 
 @torch.no_grad()
-def evaluate(model: Policy, n_envs: int = 8, decisions: int = 240) -> tuple[int, int]:
-    env = make_env(n_envs, 4, 4)
-    obs = env.reset()
-    teams = env.engine._teams.reshape(-1)
-    red_idx = np.flatnonzero(teams == RED)
-    blue_idx = np.flatnonzero(teams == BLUE)
+def evaluate(model: Policy, n_envs: int = 4, decisions: int = 180) -> tuple[int, int]:
+    # A candidate must hold up across every supported team size, not only 4v4.
     red_goals = blue_goals = 0
-    for _ in range(decisions):
-        flat = obs.reshape(n_envs * 8, 42)
-        red_actions = model.deterministic(torch.as_tensor(flat[red_idx], dtype=torch.float32))
-        acts = np.zeros((n_envs * 8, 3), dtype=np.int64)
-        acts[red_idx] = red_actions
-        acts[blue_idx] = chase_actions(env.prev_state, np.arange(4, 8), n_envs).reshape(-1, 3)
-        obs, _, _, _ = env.step(acts.reshape(n_envs, 8, 3))
-        scored = env.prev_state.scored
-        red_goals += int(np.count_nonzero(scored == BLUE))
-        blue_goals += int(np.count_nonzero(scored == RED))
+    for n_red, n_blue in ((1, 1), (2, 2), (3, 3), (4, 4)):
+        n_players = n_red + n_blue
+        env = make_env(n_envs, n_red, n_blue)
+        obs = env.reset()
+        teams = env.engine._teams.reshape(-1)
+        red_idx = np.flatnonzero(teams == RED)
+        blue_idx = np.flatnonzero(teams == BLUE)
+        for _ in range(decisions):
+            flat = obs.reshape(n_envs * n_players, 42)
+            red_actions = model.deterministic(torch.as_tensor(flat[red_idx], dtype=torch.float32))
+            acts = np.zeros((n_envs * n_players, 3), dtype=np.int64)
+            acts[red_idx] = red_actions
+            acts[blue_idx] = chase_actions(
+                env.prev_state, np.arange(n_red, n_players), n_envs
+            ).reshape(-1, 3)
+            obs, _, _, _ = env.step(acts.reshape(n_envs, n_players, 3))
+            scored = env.prev_state.scored
+            red_goals += int(np.count_nonzero(scored == BLUE))
+            blue_goals += int(np.count_nonzero(scored == RED))
     return red_goals, blue_goals
 
 
@@ -445,11 +450,12 @@ def train_loop() -> None:
 
     best_net = -10**9
     best_state = copy.deepcopy(model.state_dict())
-    try:
-        push_policy(export_policy(model, seed_env, 0))
-        update_status(message="Seeded from the saved ERV policy" if seeded else "Initial policy published; training from fresh weights")
-    except Exception as exc:
-        update_status(message=f"Training started; initial policy upload pending: {exc}")
+    has_evaluated_checkpoint = False
+    update_status(message=(
+        "Loaded the current saved ERV policy; new weights will not be published until cross-format evaluation passes."
+        if seeded else
+        "No compatible saved policy was found; training a fresh candidate without replacing the live policy."
+    ))
 
     pool: list[dict[str, torch.Tensor]] = []
     iteration = 0
@@ -472,9 +478,9 @@ def train_loop() -> None:
         teams = env.engine._teams.reshape(-1)
         red_idx = np.flatnonzero(teams == RED)
         blue_idx = np.flatnonzero(teams == BLUE)
-        all_idx = np.arange(N_ENVS * n_players)
-        all_t = torch.as_tensor(all_idx, dtype=torch.long)
-        batch_players = len(all_idx)
+        red_t = torch.as_tensor(red_idx, dtype=torch.long)
+        blue_t = torch.as_tensor(blue_idx, dtype=torch.long)
+        batch_players = len(red_idx)
 
         update_status(
             iteration=iteration,
@@ -503,17 +509,19 @@ def train_loop() -> None:
             flat = obs.reshape(N_ENVS * n_players, obs_dim)
             tensor_obs = torch.as_tensor(flat, dtype=torch.float32, device=DEVICE)
             with torch.no_grad():
-                bins, logp, value = model.act(tensor_obs[all_t])
-            S["obs"][t] = tensor_obs[all_t].cpu()
+                bins, logp, value = model.act(tensor_obs[red_t])
+                opponent_bins = opponent.act(tensor_obs[blue_t])[0]
+            S["obs"][t] = tensor_obs[red_t].cpu()
             S["bins"][t] = bins.cpu()
             S["logp"][t] = logp.cpu()
             S["value"][t] = value.cpu()
 
             acts = np.zeros((N_ENVS * n_players, 3), dtype=np.int64)
-            acts[all_idx] = bins.cpu().numpy()
+            acts[red_idx] = bins.cpu().numpy()
+            acts[blue_idx] = opponent_bins.cpu().numpy()
             obs, rewards, terminated, truncated = env.step(acts.reshape(N_ENVS, n_players, 3))
-            S["reward"][t] = torch.as_tensor(rewards.reshape(-1)[all_idx], dtype=torch.float32)
-            dones = np.repeat((terminated | truncated).astype(np.float32), n_players)[all_idx]
+            S["reward"][t] = torch.as_tensor(rewards.reshape(-1)[red_idx], dtype=torch.float32)
+            dones = np.repeat((terminated | truncated).astype(np.float32), n_players)[red_idx]
             S["done"][t] = torch.as_tensor(dones, dtype=torch.float32)
 
         if stop_event.is_set():
@@ -521,7 +529,7 @@ def train_loop() -> None:
 
         with torch.no_grad():
             flat = obs.reshape(N_ENVS * n_players, obs_dim)
-            last_value = model(torch.as_tensor(flat, dtype=torch.float32)[all_t])[3].cpu()
+            last_value = model(torch.as_tensor(flat, dtype=torch.float32)[red_t])[3].cpu()
 
         advantages = torch.zeros_like(S["reward"])
         last = torch.zeros(batch_players)
@@ -566,6 +574,7 @@ def train_loop() -> None:
             if net >= best_net:
                 best_net = net
                 best_state = copy.deepcopy(model.state_dict())
+                has_evaluated_checkpoint = True
                 best_model = Policy(obs_dim).to(DEVICE)
                 best_model.load_state_dict(best_state)
                 try:
@@ -584,13 +593,16 @@ def train_loop() -> None:
             )
 
     # Always publish the best fully evaluated checkpoint on a manual stop.
-    final_model = Policy(obs_dim).to(DEVICE)
-    final_model.load_state_dict(best_state)
-    try:
-        push_policy(export_policy(final_model, seed_env, iteration))
-    except Exception as exc:
-        update_status(message=f"Stopped; policy upload failed: {exc}")
-    update_status(state="stopped", message="Training stopped. Normal matches remain read-only.", iteration=iteration)
+    if has_evaluated_checkpoint:
+        final_model = Policy(obs_dim).to(DEVICE)
+        final_model.load_state_dict(best_state)
+        try:
+            push_policy(export_policy(final_model, seed_env, iteration))
+        except Exception as exc:
+            update_status(message=f"Stopped; best evaluated policy upload failed: {exc}")
+    else:
+        update_status(message="Stopped before a full evaluation; the live saved policy was left unchanged.")
+    update_status(state="stopped", message=status.get("message", "Training stopped. Normal matches remain read-only."), iteration=iteration)
 
 
 @app.get("/health")
