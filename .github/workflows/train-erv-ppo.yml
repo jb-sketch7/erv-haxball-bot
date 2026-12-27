@@ -73,6 +73,16 @@ jobs:
             echo "Live endpoint unavailable; use repository policy fallback."
           fi
 
+      - name: Verify the exact uploaded K.I.K.O. replay
+        run: |
+          python - <<'PY'
+          import base64, hashlib
+          raw=base64.b64decode(open("simulator/data/kiko_replay.hbr2.b64","rb").read())
+          digest=hashlib.sha256(raw).hexdigest()
+          assert digest=="fa2839350c45197d1114e90ece56b82db5ab1c3fd2ef96415fae64bd9481eff4", digest
+          print("Original replay integrity verified:", digest)
+          PY
+
       - name: Reconstruct K.I.K.O. replay into real-physics imitation examples
         run: |
           python simulator/replay_pretrain.py \
