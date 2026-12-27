@@ -31,12 +31,12 @@ BOT_API = os.getenv("ERV_BOT_API_URL", "https://erv-haxball-bot.onrender.com").r
 PUSH_TOKEN = os.getenv("ERV_SIM_PUSH_TOKEN", "")
 CONTROL_TOKEN = os.getenv("ERV_SIM_CONTROL_TOKEN", "")
 N_ENVS = int(os.getenv("ERV_SIM_ENVS", "16"))
-ROLLOUT = 32
+ROLLOUT = 64
 TICK_SKIP = 8
 HIDDEN = 256
-EPOCHS = 3
-MINIBATCHES = 4
-LR = 2.5e-4
+EPOCHS = 5
+MINIBATCHES = 8
+LR = 1.5e-4
 GAMMA = 0.9817
 GAE_LAMBDA = 0.95
 CLIP = 0.2
@@ -677,7 +677,7 @@ def train_loop() -> None:
                 nn.utils.clip_grad_norm_(model.parameters(), 0.5)
                 optimizer.step()
 
-        if iteration % 10 == 0:
+        if iteration % 5 == 0:
             red_goals, blue_goals = evaluate(model)
             net = red_goals - blue_goals
             publish_message = "best policy retained"
