@@ -87,7 +87,7 @@ main>.hint{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
 <div class="status" id="status">Ready. Use only your own rooms, private rooms, or rooms where you have the host’s permission.</div>
 <section class="training" id="trainingCenter"><h2>Neural model and match data</h2><label for="mode">Playing mode</label><select id="mode" disabled><option value="play" selected>Play with saved tactics · recording off</option></select><div class="metrics" id="samples">Loading knowledge...</div><div class="metrics" id="analysis">ERV will use its saved knowledge to make decisions.</div><div class="hint">ERV uses its tactical planner for movement, defending, passing, and shooting. The PPO model is still being evaluated and will not control live matches until it passes real-world tests. Neon stores match history; it does not train model weights by itself.</div></section><section class="training" id="simulationCenter">
 <h2>SELF-PLAY SIMULATOR</h2>
-<div class="hint">Native HaxBall physics · 4v4 self-play · one shared policy supports 1v1–4v4.</div>
+<div class="hint">Native HaxBall physics · adaptive 1v1–4v4 self-play · weak-skill training · rotating tactical drills.</div>
 <div class="metrics" id="simStatus">Checking simulator connection…</div>
 <div class="metrics" id="simMetrics">Training runs separately from live matches. Normal matches never learn automatically.</div>
 <button id="simStart" type="button">Start self-play training</button>
@@ -202,7 +202,8 @@ async function refreshSimulator(){
   const data=await response.json();
   const running=['starting','running','stopping'].includes(data.state);
   $('simStatus').textContent='Simulator: '+(data.state||'unavailable')+' · '+(data.message||'');
-  $('simMetrics').textContent='Iteration: '+(data.iteration||0)+' · best vs chase: '+(data.best_score??'—')+' · last evaluation: '+(data.red_goals??0)+':'+(data.blue_goals??0)+' · '+(data.team_size||'4v4');
+  const skillScores=Object.entries(data.skill_scores||{}).map(([skill,score])=>skill+': '+Math.round(Number(score||0)*100)+'%').join(' · ');
+  $('simMetrics').textContent='Iteration: '+(data.iteration||0)+' · format: '+(data.format||'—')+' · focus: '+(data.focus||'—')+' · weakest: '+(data.weakest_skill||'—')+' · best vs chase: '+(data.best_score??'—')+' · last evaluation: '+(data.red_goals??0)+':'+(data.blue_goals??0)+' · '+(data.team_size||'1v1–4v4')+(skillScores?' · skills: '+skillScores:'');
   $('simStart').disabled=running;
   $('simStop').disabled=!running;
  }catch(error){
