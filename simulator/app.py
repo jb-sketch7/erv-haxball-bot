@@ -18,6 +18,7 @@ from haxballgym import (
     BLUE, RED, CombinedReward, DiscreteAction, Env, GoalCondition,
     GoalReward, KickoffMutator, SharedObs, TimeoutCondition,
     TransitionEngine, VelocityBallToGoal, VelocityPlayerToBall,
+    MultiSetter, RandomStateMutator, ScenarioMutator,
 )
 from haxballgym.reward import (
     CurriculumReward, TouchReward, LiuDistanceBallToGoal, TeamSpiritReward,
@@ -170,6 +171,92 @@ FOCUS_STAGES = [
 
 
 
+class ERVTacticalScenarioMutator(ScenarioMutator):
+    """Mixed skill drills with rotating player roles and real team spacing.
+
+    Each reset randomizes who starts as carrier/support/cover, so a fixed player
+    index never becomes permanently tied to one position. The scenario distribution
+    includes finishing, breakaways, wall rebounds/rockets, dribbling, defending,
+    and receiving/support situations.
+    """
+    def __init__(self, rng=17):
+        super().__init__(
+            scenarios=("shoot", "breakaway", "rebound", "dribble", "defend", "pass", "wall-self-pass"),
+            rng=rng,
+        )
+
+    def _drill(self, name: str, k: int, xh: float, yh: float):
+        R = self.rng
+        uy = lambda: R.uniform(-yh * 0.65, yh * 0.65, k)
+        z = np.zeros((k, 2))
+        if name == "pass":
+            rx, ry = R.uniform(-0.38 * xh, 0.08 * xh, k), uy()
+            ra = np.stack([rx, ry], -1)
+            ball = np.stack([rx + R.uniform(8, 20, k), ry + R.uniform(-5, 5, k)], -1)
+            ba = np.stack([rx + R.uniform(65, 120, k), ry + R.uniform(-45, 45, k)], -1)
+            bv = np.stack([R.uniform(0, 2, k), R.uniform(-1, 1, k)], -1)
+            return ra, ba, ball, bv
+        if name == "wall-self-pass":
+            wall = np.where(R.random(k) < 0.5, -1.0, 1.0)
+            bx = R.uniform(-0.25 * xh, 0.35 * xh, k)
+            by = wall * (yh - R.uniform(3, 12, k))
+            ball = np.stack([bx, by], -1)
+            ra = np.stack([bx - R.uniform(22, 48, k), by - wall * R.uniform(10, 28, k)], -1)
+            ba = np.stack([bx + R.uniform(45, 110, k), uy()], -1)
+            bv = np.stack([R.uniform(-2, 2, k), wall * R.uniform(1, 3, k)], -1)
+            return ra, ba, ball, bv
+        return super()._drill(name, k, xh, yh)
+
+    def sample(self, engine: TransitionEngine, n: int):
+        bp, bv, pp, pv = super().sample(engine, n)
+        teams = np.asarray(engine._teams)
+        teams = teams[0] if teams.ndim == 2 else teams
+        red = np.flatnonzero(teams == RED)
+        blue = np.flatnonzero(teams == BLUE)
+        xh, yh = self._bounds(engine)
+        xh, yh = max(xh - self.pad, 1.0), max(yh - self.pad, 1.0)
+
+        for env_i in range(n):
+            ball = bp[env_i]
+            red_near = np.min(np.linalg.norm(pp[env_i, red] - ball, axis=-1))
+            blue_near = np.min(np.linalg.norm(pp[env_i, blue] - ball, axis=-1))
+            attacking = red if red_near <= blue_near else blue
+            defending = blue if red_near <= blue_near else red
+            attack_sign = 1.0 if attacking is red else -1.0
+
+            # Randomize the identity assigned to each tactical role on every reset.
+            attack_slots = self.rng.permutation(attacking)
+            defend_slots = self.rng.permutation(defending)
+            carrier = attack_slots[0]
+            pp[env_i, carrier] = ball - np.array([attack_sign * 19.0, 0.0])
+            support_offsets = (
+                (attack_sign * 54.0, -min(100.0, yh * 0.62)),
+                (-attack_sign * 62.0, min(100.0, yh * 0.62)),
+                (attack_sign * 132.0, min(75.0, yh * 0.45)),
+            )
+            for j, slot in enumerate(attack_slots[1:]):
+                ox, oy = support_offsets[min(j, len(support_offsets) - 1)]
+                pp[env_i, slot] = ball + np.array([ox, oy]) + self.rng.uniform(-12, 12, 2)
+
+            # Defenders rotate between goal cover, lane cover and pressure positions.
+            own_goal_side = attack_sign
+            defend_offsets = (
+                (own_goal_side * 82.0, 0.0),
+                (own_goal_side * 38.0, -min(78.0, yh * 0.48)),
+                (own_goal_side * 38.0, min(78.0, yh * 0.48)),
+                (own_goal_side * 145.0, 0.0),
+            )
+            for j, slot in enumerate(defend_slots):
+                ox, oy = defend_offsets[min(j, len(defend_offsets) - 1)]
+                pp[env_i, slot] = ball + np.array([ox, oy]) + self.rng.uniform(-10, 10, 2)
+
+        np.clip(pp[..., 0], -xh, xh, out=pp[..., 0])
+        np.clip(pp[..., 1], -yh, yh, out=pp[..., 1])
+        np.clip(bp[..., 0], -xh, xh, out=bp[..., 0])
+        np.clip(bp[..., 1], -yh, yh, out=bp[..., 1])
+        return bp, bv, pp, pv
+
+
 
 def make_env(n_envs: int, n_red: int = 4, n_blue: int = 4) -> Env:
     engine = TransitionEngine(
@@ -177,6 +264,13 @@ def make_env(n_envs: int, n_red: int = 4, n_blue: int = 4) -> Env:
     )
     obs_builder = SharedObs(k_team=3, k_opp=3, pos_coef="auto")
     curriculum = CurriculumReward([terms for _, terms in FOCUS_STAGES])
+    drill_mutator = ERVTacticalScenarioMutator(rng=17 + n_red * 10 + n_blue)
+    random_mutator = RandomStateMutator(rng=31 + n_red * 10 + n_blue)
+    state_mutator = MultiSetter(
+        [random_mutator, drill_mutator],
+        weights=[0.25, 0.75],
+        rng=47 + n_red * 10 + n_blue,
+    )
     return Env(
         engine=engine,
         obs_builder=obs_builder,
@@ -184,7 +278,7 @@ def make_env(n_envs: int, n_red: int = 4, n_blue: int = 4) -> Env:
         reward_fn=curriculum,
         termination_cond=GoalCondition(),
         truncation_cond=TimeoutCondition(2400),
-        state_mutator=KickoffMutator(),
+        state_mutator=state_mutator,
     )
 
 
