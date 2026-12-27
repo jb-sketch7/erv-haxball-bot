@@ -272,7 +272,8 @@ def train_loop() -> None:
 
     while not stop_event.is_set():
         iteration += 1
-        n_red, n_blue = formats[(iteration - 1) % len(formats)]
+        format_index = ((iteration - 1) // len(FOCUS_STAGES)) % len(formats)
+        n_red, n_blue = formats[format_index]
         n_players = n_red + n_blue
         focus_index = (iteration - 1) % len(FOCUS_STAGES)
         focus_name = format_focus[n_red][focus_index]
