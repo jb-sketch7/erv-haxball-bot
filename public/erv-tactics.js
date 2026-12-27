@@ -1448,26 +1448,25 @@
     };
   }
 
-  // Velocity-aware steering for HaxBall's inertial player discs.
-  // Brake only on an axis when current momentum would carry the player past
-  // the target; otherwise accelerate toward it. This avoids the old hard
-  // reverse inside an 18-unit radius that caused skating and oscillation.
+  // Fast inertial steering: keep accelerating toward the target and only
+  // counter-steer inside a short arrival zone. The previous stopping-distance
+  // estimate was too conservative for live HaxBall velocity samples and made
+  // the bot brake dozens of units before reaching its destination.
   function steer(target, position, velocity = {}) {
     const dx = target.x - position.x;
     const dy = target.y - position.y;
     const vx = clamp(Number(velocity.x) || 0, -650, 650) / TICKS_PER_SECOND;
     const vy = clamp(Number(velocity.y) || 0, -650, 650) / TICKS_PER_SECOND;
-    const acceleration = PLAYER_ACCEL;
     const axis = (delta, speed) => {
-      if (Math.abs(delta) < 3 && Math.abs(speed) < 0.12) return 0;
+      const gap = Math.abs(delta);
+      if (gap < 2.5 && Math.abs(speed) < 0.18) return 0;
       const movingToward = delta * speed > 0;
-      const stoppingDistance = movingToward
-        ? (speed * speed) / (2 * acceleration) + Math.abs(speed) * 0.55
-        : 0;
-      if (movingToward && stoppingDistance >= Math.max(0, Math.abs(delta) - 5)) {
+      // Brake only when nearly at the target and momentum is still significant.
+      if (movingToward && gap < 9 && Math.abs(speed) > 0.32) {
         return speed > 0 ? -1 : 1;
       }
-      return delta > 0 ? 1 : -1;
+      // Do not brake when moving away: accelerate directly back toward target.
+      return delta > 0 ? 1 : delta < 0 ? -1 : 0;
     };
     return { x: axis(dx, vx), y: axis(dy, vy) };
   }
