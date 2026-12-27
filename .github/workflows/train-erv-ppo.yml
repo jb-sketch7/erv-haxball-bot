@@ -1,219 +1,140 @@
-name: Train ERV with cooperative PPO self-play
+name: Train ERV from K.I.K.O. replay + 2,000 HaxBall iterations
 
 on:
   workflow_dispatch:
   push:
     paths:
       - ".github/workflows/train-erv-ppo.yml"
-  schedule:
-    - cron: "0 */12 * * *"
+      - "simulator/app.py"
+      - "simulator/replay_pretrain.py"
+      - "simulator/data/kiko_replay.hbr2.b64"
 
 permissions:
   contents: write
 
 concurrency:
-  group: erv-ppo-training
+  group: erv-2000-iteration-training
   cancel-in-progress: false
 
 jobs:
   train:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 360
     steps:
       - name: Checkout ERV
         uses: actions/checkout@v4
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
         with:
-          enable-cache: true
+          fetch-depth: 0
 
-      - name: Get HaxballGym and WazBot training engine
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: simulator/requirements.txt
+
+      - name: Install HaxBall real-physics engine and PPO dependencies
         run: |
-          git clone --depth 1 https://github.com/HaxballGym/HaxballGym.git "$RUNNER_TEMP/haxballgym"
-          git clone --depth 1 https://github.com/HaxballGym/WazBot.git "$RUNNER_TEMP/wazbot"
+          python -m pip install --upgrade pip
+          python -m pip install -r simulator/requirements.txt
 
-      - name: Install and configure team-aware training
-        working-directory: ${{ runner.temp }}/wazbot
-        run: |
-          uv python install 3.12
-          uv sync
-          mv src/select.py src/select_ckpts.py
-          python - <<'PY'
-          import os
-          from pathlib import Path
-          p = Path(os.environ["RUNNER_TEMP"]) / "haxballgym/haxballgym/haxballgym/env.py"
-          s = p.read_text()
-          s = s.replace(
-              "from .obs import DefaultObs, ObsBuilder",
-              "from .obs import DefaultObs, SharedObs, ObsBuilder",
-          )
-          s = s.replace(
-              "    VelocityPlayerToBall,\n)",
-              "    VelocityPlayerToBall,\n    TeamSpiritReward, DistanceWeightedAlignment, CrowdingPenalty,\n)",
-          )
-          if "obs_builder=DefaultObs()" not in s:
-              raise SystemExit("Could not find DefaultObs builder")
-          s = s.replace(
-              "obs_builder=DefaultObs()",
-              "obs_builder=SharedObs(k_team=3, k_opp=3, pos_coef='auto')",
-              1,
-          )
-          old = "\n".join([
-              "        reward_fn=CombinedReward(",
-              "            (VelocityPlayerToBall(), 1.0),",
-              "            (VelocityBallToGoal(), 1.0),",
-              "            (GoalReward(), goal_weight),",
-              "        ),",
-          ])
-          new = "\n".join([
-              "        reward_fn=TeamSpiritReward(",
-              "            CombinedReward(",
-              "                (VelocityPlayerToBall(), 0.35),",
-              "                (VelocityBallToGoal(), 0.75),",
-              "                (GoalReward(), goal_weight),",
-              "                (DistanceWeightedAlignment(defense=0.55, offense=0.45), 0.35),",
-              "                (CrowdingPenalty(crowd_dist=90.0), 0.08),",
-              "            ),",
-              "            selflessness=0.45,",
-              "        ),",
-          ])
-          if old not in s:
-              raise SystemExit("Could not find default reward composition")
-          p.write_text(s.replace(old, new, 1))
-          print("Configured SharedObs(3 teammates, 3 opponents) and TeamSpiritReward.")
-          PY
-          # Replace the PyPI copy installed by WazBot with the patched local HaxballGym package.
-          uv pip install --python .venv/bin/python -e "$RUNNER_TEMP/haxballgym/haxballgym"
-          # Keep the untrained initialization as a baseline candidate for checkpoint selection.
-          python - <<'PY'
-          from pathlib import Path
-          p = Path("src/train.py")
-          s = p.read_text()
-          marker = "    model = Policy(obs_dim, n_acts).to(dev)\n"
-          addition = marker + """    (Path(args.out) / "ckpts").mkdir(parents=True, exist_ok=True)
-              torch.save(model.state_dict(), Path(args.out) / "ckpts" / "it0.pt")
-          """
-          if marker not in s:
-              raise SystemExit("Could not find PPO model initialization")
-          p.write_text(s.replace(marker, addition, 1))
-          # Allow curriculum stages to continue from the previous stage's weights.
-          s = p.read_text()
-          import re
-          # Add the curriculum CLI option robustly; upstream may add parser
-          # arguments after --iters, so never depend on an exact adjacent block.
-          if 'ap.add_argument("--init"' not in s:
-              s, count = re.subn(
-                  r'(?m)^(\s*)ap\.add_argument\("--iters"[^\n]*\n',
-                  r'\1ap.add_argument("--init", default=None, help="initial policy weights for curriculum transfer")\n',
-                  s, count=1,
-              )
-              if count != 1:
-                  raise SystemExit("Could not locate --iters parser argument")
-          load_marker = "    model = Policy(obs_dim, n_acts).to(dev)\n"
-          if "if args.init:" not in s:
-              if load_marker not in s:
-                  raise SystemExit("Could not find policy init for curriculum transfer")
-              s = s.replace(
-                  load_marker,
-                  load_marker + "    if args.init:\n        model.load_state_dict(torch.load(args.init, map_location=dev, weights_only=True))\n",
-                  1,
-              )
-          p.write_text(s)
-          print("Curriculum transfer argument and weight loading configured.")
-          PY
-
-      - name: Train progressive HaxBall curriculum (1v1 to 4v4)
-        working-directory: ${{ runner.temp }}/wazbot
-        run: |
-          set -euo pipefail
-          # Same 42-feature shared observation in every stage. Transfer weights
-          # across team sizes so the policy learns solo control before team play.
-          uv run --no-sync src/train.py --iters 450 --envs 64 --red 1 --blue 1 --device cpu --save-every 150 --out models/curriculum-1v1
-          uv run --no-sync src/train.py --iters 450 --envs 64 --red 2 --blue 2 --device cpu --save-every 150 --init models/curriculum-1v1/model.pt --out models/curriculum-2v2
-          uv run --no-sync src/train.py --iters 900 --envs 64 --red 3 --blue 3 --device cpu --save-every 150 --init models/curriculum-2v2/model.pt --out models
-          uv run --no-sync src/train.py --iters 450 --envs 64 --red 4 --blue 4 --device cpu --save-every 150 --init models/model.pt --out models/curriculum-4v4
-          # Keep the final curriculum weights as candidate for multi-format evaluation.
-          cp models/curriculum-4v4/model.pt models/model.pt
-          cp models/curriculum-4v4/model.pt models/ckpts/it4500.pt
-
-      - name: Select strongest 3v3 checkpoint head-to-head
-        working-directory: ${{ runner.temp }}/wazbot
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-          p = Path("src/select_ckpts.py")
-          s = p.read_text()
-          start = s.index("@torch.no_grad()\ndef h2h(")
-          end = s.index("\n\ndef main()", start)
-          fn = '''@torch.no_grad()
-          def h2h(a, b, n_envs=128, steps=300):
-              """3v3 head-to-head, with both teams controlled by candidate policies."""
-              env = make_default_env(n_envs, 3, 3)
-              obs = env.reset()
-              od = obs.shape[-1]
-              ag = bg = 0
-              for _ in range(steps):
-                  ra = a.act(torch.as_tensor(obs[:, :3].reshape(-1, od), dtype=torch.float32)).numpy().reshape(n_envs, 3, 3)
-                  rb = b.act(torch.as_tensor(obs[:, 3:].reshape(-1, od), dtype=torch.float32)).numpy().reshape(n_envs, 3, 3)
-                  obs, rew, term, trunc = env.step(np.concatenate([ra, rb], axis=1))
-                  sc = env.prev_state.scored
-                  ag += int((sc == BLUE).sum())
-                  bg += int((sc == RED).sum())
-              return ag, bg
-          '''
-          p.write_text(s[:start] + fn + s[end:])
-          PY
-          uv run --no-sync src/select_ckpts.py
-
-      - name: Export the selected shared-observation policy
-        working-directory: ${{ runner.temp }}/wazbot
-        run: |
-          uv run --no-sync python - <<'PY'
-          import json, os
-          from pathlib import Path
-          import torch
-          from haxballgym import TransitionEngine, SharedObs
-          root = Path(os.environ["RUNNER_TEMP"]) / "haxballgym"
-          ckpt = Path(os.environ["RUNNER_TEMP"]) / "wazbot/models/model.pt"
-          sd = torch.load(ckpt, map_location="cpu", weights_only=True)
-          engine = TransitionEngine(1, 3, 3)
-          obs_builder = SharedObs(k_team=3, k_opp=3, pos_coef="auto")
-          obs_builder.reset(engine.snapshot())
-          goal_x = float(max(abs(engine._goal_p0[:, 0]).max(), abs(engine._goal_p1[:, 0]).max()))
-          def mat(key):
-              return {"w": sd[key + ".weight"].tolist(), "b": sd[key + ".bias"].tolist()}
-          policy = {
-              "obs_dim": int(sd["trunk.0.weight"].shape[1]),
-              "name": "ERV-3v3-Shared",
-              "stadium_name": "classic",
-              "obs_type": "shared-nearest",
-              "team_slots": 3,
-              "opponent_slots": 3,
-              "pos_coef": obs_builder.pos_coef.tolist(),
-              "goal_x": goal_x,
-              "stadium_hbs": None,
-              "trunk0": mat("trunk.0"),
-              "trunk2": mat("trunk.2"),
-              "head_x": mat("head_x"),
-              "head_y": mat("head_y"),
-              "head_k": mat("head_k"),
-          }
-          if policy["obs_dim"] != 42:
-              raise SystemExit(f"Expected 42 inputs, got {policy['obs_dim']}")
-          out = Path(os.environ["GITHUB_WORKSPACE"]) / "public/erv-policy.json"
-          out.write_text(json.dumps(policy))
-          print("Exported", policy["name"], "obs_dim", policy["obs_dim"], "pos_coef", policy["pos_coef"])
-          PY
-
-      - name: Commit selected policy
+      - name: Prepare resumable checkpoint branch
+        env:
+          RUNNER_TEMP: ${{ runner.temp }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add public/erv-policy.json
-          if git diff --cached --quiet; then
-            echo "Policy unchanged; no deploy needed."
+          git fetch origin refs/heads/erv-training-checkpoints:refs/remotes/origin/erv-training-checkpoints || true
+          if git rev-parse --verify origin/erv-training-checkpoints >/dev/null 2>&1; then
+            git worktree add -B erv-training-checkpoints "$RUNNER_TEMP/erv-checkpoints" origin/erv-training-checkpoints
           else
-            git commit -m "Update ERV cooperative 3v3 policy"
-            git push
+            git worktree add -B erv-training-checkpoints "$RUNNER_TEMP/erv-checkpoints" HEAD
+          fi
+          mkdir -p simulator/checkpoints
+          if [ -f "$RUNNER_TEMP/erv-checkpoints/simulator/checkpoints/latest.pt" ]; then
+            cp "$RUNNER_TEMP/erv-checkpoints/simulator/checkpoints/latest.pt" simulator/checkpoints/latest.pt
+            echo "Restored saved PPO progress."
+          else
+            echo "No prior checkpoint; training starts from the approved live policy."
+          fi
+
+      - name: Download the currently approved live policy
+        run: |
+          if curl --fail --silent --show-error https://erv-haxball-bot.onrender.com/api/training/policy -o simulator/live-policy.json; then
+            python - <<'PY'
+          import json
+          p=json.load(open("simulator/live-policy.json"))
+          if p.get("obs_dim")==42 and p.get("obs_type")=="shared-nearest" and p.get("deployment_gate_passed") is True:
+              print("Approved incumbent loaded:", p.get("name"))
+          else:
+              print("Endpoint has no approved 42-feature policy; use repository fallback if valid.")
+          PY
+          else
+            echo "Live endpoint unavailable; use repository policy fallback."
+          fi
+
+      - name: Reconstruct K.I.K.O. replay into real-physics imitation examples
+        run: |
+          python simulator/replay_pretrain.py \
+            --input simulator/data/kiko_replay.hbr2.b64 \
+            --output "$RUNNER_TEMP/kiko-replay-dataset.npz"
+
+      - name: Train from replay, then complete 2,000 PPO iterations
+        env:
+          ERV_GITHUB_TRAIN: "1"
+          ERV_MAX_ITERATIONS: "2000"
+          ERV_SIM_ENVS: "8"
+          ERV_PPO_ROLLOUT: "64"
+          ERV_PPO_EPOCHS: "3"
+          ERV_PPO_MINIBATCHES: "4"
+          ERV_EVAL_EVERY: "100"
+          ERV_EVAL_ENVS: "2"
+          ERV_EVAL_DECISIONS: "80"
+          ERV_REPLAY_DATASET: ${{ runner.temp }}/kiko-replay-dataset.npz
+          ERV_LIVE_POLICY_PATH: simulator/live-policy.json
+          ERV_CHECKPOINT_WORKTREE: ${{ runner.temp }}/erv-checkpoints
+        run: |
+          python - <<'PY'
+          import sys
+          sys.path.insert(0, "simulator")
+          import app
+          app.train_loop()
+          if app.status.get("iteration") != 2000:
+              raise SystemExit(f"Training stopped at {app.status.get('iteration')}, expected 2000")
+          if app.status.get("state") == "error":
+              raise SystemExit(app.status.get("message", "training error"))
+          print("ERV_TRAINING_RESULT", app.status)
+          PY
+
+      - name: Publish approved policy to the bot website
+        if: success()
+        run: |
+          python - <<'PY'
+          import json
+          p=json.load(open("public/erv-policy.json"))
+          if p.get("deployment_gate_passed") is not True or not p.get("evaluation"):
+              print("No new candidate passed H2H; the previous approved policy remains active.")
+              raise SystemExit(0)
+          print("Validated policy ready:", p.get("name"), p.get("evaluation"))
+          PY
+          if git diff --quiet -- public/erv-policy.json; then
+            echo "No new policy file change."
+          else
+            git add public/erv-policy.json
+            git commit -m "Publish replay-pretrained ERV policy after 2000 iterations"
+            git push origin HEAD:main
+          fi
+
+      - name: Preserve final checkpoint if no policy passed evaluation
+        if: always()
+        env:
+          CHECKPOINT_WORKTREE: ${{ runner.temp }}/erv-checkpoints
+        run: |
+          if [ -f simulator/checkpoints/latest.pt ]; then
+            cp simulator/checkpoints/latest.pt "$CHECKPOINT_WORKTREE/simulator/checkpoints/latest.pt"
+            git -C "$CHECKPOINT_WORKTREE" add -A simulator/checkpoints/latest.pt
+            if ! git -C "$CHECKPOINT_WORKTREE" diff --cached --quiet; then
+              git -C "$CHECKPOINT_WORKTREE" commit -m "Save final ERV training progress"
+              git -C "$CHECKPOINT_WORKTREE" push origin HEAD:refs/heads/erv-training-checkpoints
+            fi
           fi
