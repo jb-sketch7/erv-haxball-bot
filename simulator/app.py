@@ -703,6 +703,9 @@ def evaluate(
             map_nets: dict[str, int] = {}
             total_candidate = total_opponent = 0
             for stadium in maps:
+                update_status(
+                    message=f"H2H evaluation {n_red}v{n_blue}: testing stadium {stadium}.",
+                )
                 candidate_goals = opponent_goals = 0
                 for candidate_team in (RED, BLUE):
                     env = make_env(n_envs, n_red, n_blue, stadium=stadium)
