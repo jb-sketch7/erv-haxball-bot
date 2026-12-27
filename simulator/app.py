@@ -642,6 +642,94 @@ def load_seed_policy(model: Policy) -> bool:
         return False
 
 
+def pretrain_from_replay(model: Policy) -> dict[str, float]:
+    dataset_path = Path(os.getenv("ERV_REPLAY_DATASET", "simulator/data/kiko-replay-dataset.npz"))
+    if not dataset_path.exists():
+        raise RuntimeError(f"K.I.K.O. replay dataset is missing: {dataset_path}")
+    data = np.load(dataset_path)
+    observations = np.asarray(data["observations"], dtype=np.float32)
+    actions = np.asarray(data["actions"], dtype=np.int64)
+    if observations.ndim != 2 or observations.shape[1] != 42 or actions.shape != (len(observations), 3):
+        raise RuntimeError(f"Invalid replay dataset shapes: obs={observations.shape}, actions={actions.shape}")
+    if len(observations) < 128 or not np.isfinite(observations).all():
+        raise RuntimeError(f"Replay dataset is too small or invalid: {len(observations)}")
+    if np.any(actions < 0) or np.any(actions[:, 0:2] > 2) or np.any(actions[:, 2] > 2):
+        raise RuntimeError("Replay dataset contains action bins outside the 3x3x3 action space")
+
+    rng = np.random.default_rng(20261227)
+    order = rng.permutation(len(observations))
+    split = max(1, int(len(order) * 0.9))
+    train_idx, val_idx = order[:split], order[split:]
+    x = torch.as_tensor(observations, dtype=torch.float32, device=DEVICE)
+    y = torch.as_tensor(actions, dtype=torch.long, device=DEVICE)
+    class_weights = []
+    for head in range(3):
+        counts = torch.bincount(y[train_idx, head], minlength=3).float().clamp_min(1)
+        weights = (counts.sum() / counts).pow(0.25)
+        class_weights.append(weights / weights.mean())
+    optimizer = torch.optim.Adam(model.parameters(), lr=5e-5)
+    best_loss = float("inf")
+    best_state = copy.deepcopy(model.state_dict())
+    best_accuracy = [0.0, 0.0, 0.0]
+    stale = 0
+
+    for epoch in range(60):
+        rng.shuffle(train_idx)
+        model.train()
+        for start in range(0, len(train_idx), 256):
+            idx = torch.as_tensor(train_idx[start:start + 256], dtype=torch.long, device=DEVICE)
+            lx, ly, lk, _ = model(x[idx])
+            loss = (
+                nn.functional.cross_entropy(lx, y[idx, 0], weight=class_weights[0])
+                + nn.functional.cross_entropy(ly, y[idx, 1], weight=class_weights[1])
+                + nn.functional.cross_entropy(lk, y[idx, 2], weight=class_weights[2])
+            )
+            optimizer.zero_grad()
+            loss.backward()
+            nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            optimizer.step()
+
+        model.eval()
+        with torch.no_grad():
+            idx = torch.as_tensor(val_idx, dtype=torch.long, device=DEVICE)
+            lx, ly, lk, _ = model(x[idx])
+            val_loss = float((
+                nn.functional.cross_entropy(lx, y[idx, 0])
+                + nn.functional.cross_entropy(ly, y[idx, 1])
+                + nn.functional.cross_entropy(lk, y[idx, 2])
+            ).item())
+            logits = (lx, ly, lk)
+            accuracies = [
+                float((logits[h].argmax(-1) == y[idx, h]).float().mean().item())
+                for h in range(3)
+            ]
+        if val_loss < best_loss - 1e-4:
+            best_loss = val_loss
+            best_state = copy.deepcopy(model.state_dict())
+            best_accuracy = accuracies
+            stale = 0
+        else:
+            stale += 1
+            if stale >= 10:
+                break
+
+    model.load_state_dict(best_state)
+    result = {
+        "samples": float(len(observations)),
+        "epochs": float(epoch + 1),
+        "validation_loss": float(best_loss),
+        "move_x_accuracy": best_accuracy[0],
+        "move_y_accuracy": best_accuracy[1],
+        "kick_mode_accuracy": best_accuracy[2],
+    }
+    update_status(message=(
+        f"K.I.K.O. replay imitation complete: {len(observations)} states, "
+        f"{epoch + 1} epochs, kick-mode validation accuracy {best_accuracy[2]:.1%}."
+    ))
+    print("KIKO_REPLAY_PRETRAIN", json.dumps(result))
+    return result
+
+
 def export_policy(
     model: Policy, env: Env, iteration: int,
     evaluation: dict[str, dict[str, int]] | None = None,
