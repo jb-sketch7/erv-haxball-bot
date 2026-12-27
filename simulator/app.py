@@ -3,10 +3,13 @@ from __future__ import annotations
 import copy
 import json
 import os
+import shutil
+import subprocess
 import threading
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -31,11 +34,14 @@ BOT_API = os.getenv("ERV_BOT_API_URL", "https://erv-haxball-bot.onrender.com").r
 PUSH_TOKEN = os.getenv("ERV_SIM_PUSH_TOKEN", "")
 CONTROL_TOKEN = os.getenv("ERV_SIM_CONTROL_TOKEN", "")
 N_ENVS = int(os.getenv("ERV_SIM_ENVS", "16"))
-ROLLOUT = 64
+ROLLOUT = int(os.getenv("ERV_PPO_ROLLOUT", "64"))
 TICK_SKIP = 8
 HIDDEN = 256
-EPOCHS = 5
-MINIBATCHES = 8
+EPOCHS = int(os.getenv("ERV_PPO_EPOCHS", "5"))
+MINIBATCHES = int(os.getenv("ERV_PPO_MINIBATCHES", "8"))
+MAX_ITERATIONS = int(os.getenv("ERV_MAX_ITERATIONS", "0"))
+EVAL_EVERY = int(os.getenv("ERV_EVAL_EVERY", "50"))
+GITHUB_TRAIN = os.getenv("ERV_GITHUB_TRAIN", "0") == "1"
 LR = 1.5e-4
 GAMMA = 0.9817
 GAE_LAMBDA = 0.95
@@ -522,10 +528,7 @@ class ERVTacticalScenarioMutator(ScenarioMutator):
 
 # Only classic-family layouts plus the available futsal layout.
 # Rounded and hockey geometries are intentionally excluded from training.
-STADIUMS = (
-    "classic", "easy", "small", "big", "big-easy", "huge",
-    "futsal-classic",
-)
+STADIUMS = ("classic", "futsal-classic")
 
 
 def make_env(
@@ -599,9 +602,24 @@ def layer_from_policy(layer: nn.Linear, source: dict[str, Any]) -> None:
 
 def load_seed_policy(model: Policy) -> bool:
     try:
-        request = urllib.request.Request(BOT_API + "/api/training/policy", headers={"User-Agent": "ERV-simulator"})
-        with urllib.request.urlopen(request, timeout=12) as response:
-            policy = json.loads(response.read().decode("utf-8"))
+        policy = None
+        if GITHUB_TRAIN:
+            candidates = [
+                Path(os.getenv("ERV_LIVE_POLICY_PATH", "simulator/live-policy.json")),
+                Path("public/erv-policy.json"),
+            ]
+            for candidate in candidates:
+                if candidate.exists():
+                    try:
+                        policy = json.loads(candidate.read_text())
+                        if policy.get("deployment_gate_passed") is True:
+                            break
+                    except Exception:
+                        policy = None
+        if policy is None:
+            request = urllib.request.Request(BOT_API + "/api/training/policy", headers={"User-Agent": "ERV-simulator"})
+            with urllib.request.urlopen(request, timeout=12) as response:
+                policy = json.loads(response.read().decode("utf-8"))
         if (policy.get("obs_dim") != 42 or policy.get("obs_type") != "shared-nearest"
                 or policy.get("deployment_gate_passed") is not True):
             return False
@@ -609,8 +627,6 @@ def load_seed_policy(model: Policy) -> bool:
         layer_from_policy(model.trunk[2], policy["trunk2"])
         layer_from_policy(model.head_x, policy["head_x"])
         layer_from_policy(model.head_y, policy["head_y"])
-        # Older ERV policies had only tap/no-tap. Preserve those weights and
-        # initialize the third action as a cautious rapid-fire/rocket option.
         saved_kick = policy["head_k"]
         if len(saved_kick["b"]) == 2:
             with torch.no_grad():
