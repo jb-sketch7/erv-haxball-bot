@@ -356,7 +356,7 @@ class DuelTechniqueReward:
         out[:, r] += (controlled & dribble_lane).astype(np.float32) * np.clip(ball_forward / 5.0, 0.0, 0.035)
         out[:, r] += (threatened & (rival_gap > old_rival_gap + 0.15)).astype(np.float32) * 0.025
         lateral = np.abs(state.player_vel[:, r, 0] * direction[:, 1] - state.player_vel[:, r, 1] * direction[:, 0])
-        cutting = threatened & (lateral > 0.7) & (player_forward > -0.15)
+        cutting = threatened & (lateral > 0.7) & (player_forward > 0.25) & ((rival_gap > old_rival_gap + 0.1) | (ball_forward > 0.3))
         out[:, r] += cutting.astype(np.float32) * 0.018
         if self.pending is None or len(self.pending["age"]) != state.n_envs:
             self.pending = {"active": np.zeros(state.n_envs, dtype=bool),
