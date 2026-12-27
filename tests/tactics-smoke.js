@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { decide } = require("../public/erv-tactics.js");
+const { decide, steer } = require("../public/erv-tactics.js");
 
 function input({ mine, ball, ballVelocity, players }) {
   return {
@@ -46,3 +46,12 @@ assert.equal(receive.role, "receiving-pass",
   "a reachable pass aimed toward ERV must be intercepted rather than dodged");
 assert.ok(receive.prediction.receivePoint, "receiving decision must expose an intercept point");
 console.log("ERV tactics smoke test passed: non-blocking support and incoming-pass reception.");
+
+const approach = steer({x:100,y:0},{x:0,y:0},{x:0,y:0});
+assert.equal(approach.x,1,"accelerate toward a distant target");
+const braking = steer({x:12,y:0},{x:0,y:0},{x:420,y:0});
+assert.equal(braking.x,-1,"brake before momentum carries the player past a nearby target");
+const lateral = steer({x:0,y:100},{x:0,y:0},{x:400,y:0});
+assert.equal(lateral.x,-1,"cancel sideways momentum while moving toward a lateral target");
+assert.equal(lateral.y,1,"continue accelerating toward the target on the free axis");
+console.log("ERV steering smoke test passed: acceleration, predictive braking, and independent-axis control.");
