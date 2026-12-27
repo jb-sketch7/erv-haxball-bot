@@ -241,7 +241,7 @@ class BallRetentionReward:
             new_potential = np.exp(-current_gap / 72.0)
             approach = np.clip(new_potential - old_potential, -0.12, 0.12)
             controlled = (current_gap >= 9.0) & (current_gap <= 34.0)
-            reward = 0.28 * approach + controlled.astype(np.float32) * 0.012
+            reward = 0.42 * approach + controlled.astype(np.float32) * 0.022
             out[rows, nearest] += reward.astype(np.float32)
         return out
 
