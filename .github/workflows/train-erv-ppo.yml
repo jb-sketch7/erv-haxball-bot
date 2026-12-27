@@ -1,4 +1,4 @@
-name: Train ERV from K.I.K.O. replay + 2,000 HaxBall iterations
+name: Train ERV from K.I.K.O. replay + 5,000 HaxBall iterations
 
 on:
   workflow_dispatch:
@@ -93,12 +93,12 @@ jobs:
       - name: Train from replay, then complete 2,000 PPO iterations
         env:
           ERV_GITHUB_TRAIN: "1"
-          ERV_MAX_ITERATIONS: "2000"
+          ERV_MAX_ITERATIONS: "5000"
           ERV_SIM_ENVS: "8"
           ERV_PPO_ROLLOUT: "64"
           ERV_PPO_EPOCHS: "3"
           ERV_PPO_MINIBATCHES: "4"
-          ERV_EVAL_EVERY: "100"
+          ERV_EVAL_EVERY: "250"
           ERV_EVAL_ENVS: "2"
           ERV_EVAL_DECISIONS: "80"
           ERV_REPLAY_DATASET: ${{ runner.temp }}/kiko-replay-dataset.npz
@@ -110,8 +110,8 @@ jobs:
           sys.path.insert(0, "simulator")
           import app
           app.train_loop()
-          if app.status.get("iteration") != 2000:
-              raise SystemExit(f"Training stopped at {app.status.get('iteration')}, expected 2000")
+          if app.status.get("iteration") != 5000:
+              raise SystemExit(f"Training stopped at {app.status.get('iteration')}, expected 5000")
           if app.status.get("state") == "error":
               raise SystemExit(app.status.get("message", "training error"))
           print("ERV_TRAINING_RESULT", app.status)
