@@ -1393,7 +1393,31 @@
     };
   }
 
-  const api = { decide };
+  // Velocity-aware steering for HaxBall's inertial player discs.
+  // Brake only on an axis when current momentum would carry the player past
+  // the target; otherwise accelerate toward it. This avoids the old hard
+  // reverse inside an 18-unit radius that caused skating and oscillation.
+  function steer(target, position, velocity = {}) {
+    const dx = target.x - position.x;
+    const dy = target.y - position.y;
+    const vx = clamp(Number(velocity.x) || 0, -650, 650) / TICKS_PER_SECOND;
+    const vy = clamp(Number(velocity.y) || 0, -650, 650) / TICKS_PER_SECOND;
+    const acceleration = PLAYER_ACCEL;
+    const axis = (delta, speed) => {
+      if (Math.abs(delta) < 3 && Math.abs(speed) < 0.12) return 0;
+      const movingToward = delta * speed > 0;
+      const stoppingDistance = movingToward
+        ? (speed * speed) / (2 * acceleration) + Math.abs(speed) * 0.55
+        : 0;
+      if (movingToward && stoppingDistance >= Math.max(0, Math.abs(delta) - 5)) {
+        return speed > 0 ? -1 : 1;
+      }
+      return delta > 0 ? 1 : -1;
+    };
+    return { x: axis(dx, vx), y: axis(dy, vy) };
+  }
+
+  const api = { decide, steer };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (root) root.ERVTactics = api;
 })(typeof window !== "undefined" ? window : globalThis);
