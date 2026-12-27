@@ -101,6 +101,31 @@ class OffBallSupportReward:
 
 
 
+class PassCompletionReward:
+    """Small event reward when control moves from one teammate to another after
+    the ball has travelled, encouraging completed passes rather than blind kicks."""
+    def reset(self, state):
+        pass
+
+    def get_rewards(self, state, prev, terminated, truncated):
+        out = np.zeros((state.n_envs, state.n_players), dtype=np.float32)
+        if prev is None or state.n_players < 2:
+            return out
+        before = np.linalg.norm(prev.ball_pos[:, None, :] - prev.player_pos, axis=-1)
+        after = np.linalg.norm(state.ball_pos[:, None, :] - state.player_pos, axis=-1)
+        passer = before.argmin(axis=-1)
+        receiver = after.argmin(axis=-1)
+        rows = np.arange(state.n_envs)
+        same_team = state.team[rows, passer] == state.team[rows, receiver]
+        changed = passer != receiver
+        controlled = (before[rows, passer] < 36.0) & (after[rows, receiver] < 36.0)
+        travelled = np.linalg.norm(state.ball_pos - prev.ball_pos, axis=-1) > 24.0
+        valid = same_team & changed & controlled & travelled
+        out[rows[valid], receiver[valid]] = 1.0
+        out[rows[valid], passer[valid]] = 0.35
+        return out
+
+
 FOCUS_STAGES = [
     ("control", [
         (TeamSpiritReward(CombinedReward(
@@ -109,6 +134,7 @@ FOCUS_STAGES = [
         ), selflessness=0.35), 1.0),
         (CrowdingPenalty(crowd_dist=95.0), 0.10),
         (OffBallSupportReward(), 0.20),
+        (PassCompletionReward(), 0.45),
     ]),
     ("attack", [
         (TeamSpiritReward(CombinedReward(
@@ -118,6 +144,7 @@ FOCUS_STAGES = [
         ), selflessness=0.55), 1.0),
         (CrowdingPenalty(crowd_dist=95.0), 0.10),
         (OffBallSupportReward(), 0.30),
+        (PassCompletionReward(), 0.75),
     ]),
     ("defense", [
         (TeamSpiritReward(CombinedReward(
@@ -137,6 +164,7 @@ FOCUS_STAGES = [
         ), selflessness=0.70), 1.0),
         (CrowdingPenalty(crowd_dist=95.0), 0.12),
         (OffBallSupportReward(), 0.35),
+        (PassCompletionReward(), 0.60),
     ]),
 ]
 
