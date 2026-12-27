@@ -274,7 +274,7 @@ def make_env(n_envs: int, n_red: int = 4, n_blue: int = 4) -> Env:
     return Env(
         engine=engine,
         obs_builder=obs_builder,
-        action_parser=DiscreteAction(kick_values=2),
+        action_parser=DiscreteAction(kick_values=3),
         reward_fn=curriculum,
         termination_cond=GoalCondition(),
         truncation_cond=TimeoutCondition(2400),
@@ -291,7 +291,7 @@ class Policy(nn.Module):
         )
         self.head_x = nn.Linear(HIDDEN, 3)
         self.head_y = nn.Linear(HIDDEN, 3)
-        self.head_k = nn.Linear(HIDDEN, 2)
+        self.head_k = nn.Linear(HIDDEN, 3)
         self.value = nn.Linear(HIDDEN, 1)
 
     def forward(self, obs: torch.Tensor):
@@ -335,7 +335,17 @@ def load_seed_policy(model: Policy) -> bool:
         layer_from_policy(model.trunk[2], policy["trunk2"])
         layer_from_policy(model.head_x, policy["head_x"])
         layer_from_policy(model.head_y, policy["head_y"])
-        layer_from_policy(model.head_k, policy["head_k"])
+        # Older ERV policies had only tap/no-tap. Preserve those weights and
+        # initialize the third action as a cautious rapid-fire/rocket option.
+        saved_kick = policy["head_k"]
+        if len(saved_kick["b"]) == 2:
+            with torch.no_grad():
+                model.head_k.weight[:2].copy_(torch.tensor(saved_kick["w"], dtype=torch.float32))
+                model.head_k.bias[:2].copy_(torch.tensor(saved_kick["b"], dtype=torch.float32))
+                model.head_k.weight[2].zero_()
+                model.head_k.bias[2].fill_(-1.25)
+        else:
+            layer_from_policy(model.head_k, saved_kick)
         return True
     except Exception as exc:
         update_status(message=f"Starting from fresh weights (seed policy unavailable: {exc})")
