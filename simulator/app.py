@@ -208,7 +208,9 @@ class ControlledReleaseReward:
 
 
 class BallRetentionReward:
-    """Shape close control and quick recovery after the ball gets away.
+    """Targeted ERV 5,000-iteration curriculum: close control and fast loose-ball recovery.
+
+    Shape close control and quick recovery after the ball gets away.
 
     Rewards the nearest teammate for improving its distance to the ball, with a
     small sustained-control bonus inside a realistic touch radius. The potential
