@@ -83,6 +83,7 @@ jobs:
           print("Original replay integrity verified:", digest)
           PY
 
+      # Replay map decoding is checked; the dataset builder falls back to the bundled futsal physics if needed.
       - name: Reconstruct K.I.K.O. replay into real-physics imitation examples
         run: |
           python simulator/replay_pretrain.py \
