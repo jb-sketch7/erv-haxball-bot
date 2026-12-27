@@ -874,7 +874,7 @@ def evaluation_passes_gate(results: dict[str, dict[str, int]]) -> bool:
     except (KeyError, TypeError, ValueError):
         return False
     map_floor = int(results["1v1"].get("map_floor_net", -10**9))
-    return min(scores) >= -2 and scores[0] >= 0 and map_floor >= -2 and sum(scores) >= 4
+    return min(scores) >= 0 and scores[0] >= 0 and map_floor >= 0 and sum(scores) >= 2
 
 
 def checkpoint_file() -> Path:
@@ -1223,6 +1223,35 @@ def train_loop() -> None:
                 skill_scores=dict(skill_tracker.scores),
                 weakest_skill=weakest_skill,
                 message=f"H2H candidate vs saved ERV · total {net:+d} · weakest: {weakest_skill} · {publish_message}",
+            )
+
+    # A resumed run may already be at its target iteration. Re-evaluate the
+    # saved final checkpoint against the immutable approved policy before deciding
+    # whether it is safe to publish; reaching the iteration count alone is not approval.
+    if not has_evaluated_checkpoint and MAX_ITERATIONS > 0 and iteration >= MAX_ITERATIONS:
+        final_incumbent = Policy(obs_dim).to(DEVICE)
+        final_incumbent.load_state_dict(incumbent_state)
+        final_results = evaluate(
+            model, final_incumbent,
+            n_envs=int(os.getenv("ERV_EVAL_ENVS", "4")),
+            decisions=int(os.getenv("ERV_EVAL_DECISIONS", "180")),
+        )
+        final_gate = evaluation_passes_gate(final_results)
+        if final_gate and evaluation_rank(final_results) > evaluation_rank(best_evaluation):
+            best_state = copy.deepcopy(model.state_dict())
+            best_evaluation = final_results
+            has_evaluated_checkpoint = True
+            net = sum(item["net"] for item in final_results.values())
+            update_status(
+                iteration=iteration, deployment_gate_passed=True,
+                evaluation_by_format=final_results, last_score=net,
+                message=f"Resumed final checkpoint passed no-regression H2H gate (total {net:+d}); preparing deployment.",
+            )
+        else:
+            update_status(
+                iteration=iteration, deployment_gate_passed=False,
+                evaluation_by_format=final_results,
+                message="Resumed final checkpoint did not pass the no-regression H2H gate; live policy remains unchanged.",
             )
 
     # Always publish the best fully evaluated checkpoint on a manual stop.
