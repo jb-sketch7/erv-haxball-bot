@@ -210,24 +210,17 @@ function point(d,includeExtrapolated=true){if(!d)return null;const sources=inclu
 function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
 function direction(dx,dy){const l=Math.hypot(dx,dy);if(l<8)return{x:0,y:0};dx/=l;dy/=l;return{x:dx>.25?1:dx<-.25?-1:0,y:dy>.25?1:dy<-.25?-1:0}}
 function steerDirection(target,mine,velocity){
- // Velocity-aware steering: accelerate toward the target while braking
- // sideways momentum, so ERV can turn around the ball instead of orbiting it.
+ // Fast target steering: keep directional input decisive during normal runs.
+ // Only counter-steer at very close range to avoid passing the ball/target.
  const dx=target.x-mine.x,dy=target.y-mine.y;
- const distance=Math.hypot(dx,dy);
  const speedX=Number(velocity?.x)||0,speedY=Number(velocity?.y)||0;
+ const distance=Math.hypot(dx,dy);
  if(!Number.isFinite(distance)||distance<0.001)return{x:0,y:0};
- const ux=dx/distance,uy=dy/distance;
- // Approximate stopping-distance controller on HaxBall's acceleration scale.
- const desiredSpeed=distance<3?0:Math.min(158,Math.sqrt(2*285*distance));
- const errorX=ux*desiredSpeed-speedX;
- const errorY=uy*desiredSpeed-speedY;
- const axis=error=>Math.abs(error)<9?0:(error>0?1:-1);
- let x=axis(errorX),y=axis(errorY);
- // When close to the target, actively cancel residual drift rather than
- // sliding past it and spending several ticks trying to turn back.
- if(distance<13){
-  if(Math.abs(speedX)>22)x=speedX>0?-1:1;
-  if(Math.abs(speedY)>22)y=speedY>0?-1:1;
+ const axis=delta=>Math.abs(delta)<2?0:(delta>0?1:-1);
+ let x=axis(dx),y=axis(dy);
+ if(distance<18){
+  if(Math.abs(speedX)>32)x=speedX>0?-1:1;
+  if(Math.abs(speedY)>32)y=speedY>0?-1:1;
  }
  return{x,y};
 }
