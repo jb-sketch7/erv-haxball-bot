@@ -822,7 +822,7 @@ def train_loop() -> None:
         # instead of merely changing a label in the dashboard.
         # Rotate real physics maps throughout the curriculum. The first 160
         # iterations are dedicated to 1v1 (40 complete focus cycles).
-        stadium = STADIUMS[(iteration - 1) % len(STADIUMS)]
+        stadium = STADIUMS[((iteration - 1) // len(FOCUS_STAGES)) % len(STADIUMS)]
         env = make_env(N_ENVS, n_red, n_blue, stadium=stadium)
         obs = env.reset()
         env.reward_fn.set_level(focus_index)
