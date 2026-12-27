@@ -414,7 +414,10 @@
     const selfCanSave = Boolean(ownGoalSaver && ownGoalSaver.player.id === selfId);
     // A lone defender must protect the goal whenever an opponent controls
     // the ball, not only after the ball enters an arbitrary danger-zone radius.
-    const guardingNeeded = (dangerZone || ownGoalIncoming || own.length === 1)
+    // In 2v2, never let both players abandon the goal while the opponent
+    // controls or is first to the ball. The closest non-keeper presses; the
+    // teammate already goal-side keeps a permanent cover assignment.
+    const guardingNeeded = (own.length === 2 || dangerZone || ownGoalIncoming || own.length === 1)
       && (theyHaveBall || opponentFirst || opponentShotThreat || ownGoalIncoming);
     const goalCoverDuty = guardingNeeded && isLastDefender;
     const nonKeeperPressers = own.filter(p => !lastDefender || p.id !== lastDefender.id)
@@ -1277,7 +1280,9 @@
         const carrierPoint = owner && owner.team !== team
           ? predictPlayer(owner, 0.20)
           : threatPos;
-        const goalSideOffset = clamp(dist(carrierPoint, ourGoal) * 0.24, 48, 104);
+        const goalSideOffset = own.length === 2
+          ? clamp(dist(carrierPoint, ourGoal) * 0.12, 28, 52)
+          : clamp(dist(carrierPoint, ourGoal) * 0.24, 48, 104);
         const coverPoint = {
           x: carrierPoint.x - attack * goalSideOffset,
           y: carrierPoint.y * 0.38
@@ -1308,8 +1313,11 @@
         const looseBall = gap > 43 || (gap > 31 && rivalBallSpeed > 95);
         const stealReachable = myDistanceToBall < 92
           && (looseBall || (gap > 48 && myDistanceToBall < 42));
+        const pressOffset = own.length === 2
+          ? clamp(dist(body, ourGoal) * 0.12, 18, 42)
+          : clamp(dist(body, ourGoal) * 0.20, 28, 72);
         const goalSide = {
-          x: body.x - attack * clamp(dist(body, ourGoal) * 0.20, 28, 72),
+          x: body.x - attack * pressOffset,
           y: body.y * 0.72 + (ballSoon.y - body.y) * 0.18
         };
         const ballSide = {
@@ -1320,8 +1328,11 @@
         // decisively when it is separated and our arrival window is favourable.
         target = stealReachable
           ? {x: ballSoon.x - attack * 18, y: ballSoon.y * 0.86 + body.y * 0.14}
-          : {x: goalSide.x * 0.72 + ballSide.x * 0.28,
-             y: goalSide.y * 0.72 + ballSide.y * 0.28};
+          : {
+              x: goalSide.x * (own.length === 2 ? 0.55 : 0.72)
+                + ballSide.x * (own.length === 2 ? 0.45 : 0.28),
+              y: goalSide.y * 0.72 + ballSide.y * 0.28
+            };
         target.x = boundX(target.x, 24);
         target.y = boundY(target.y, 18);
         role = stealReachable ? "ball-winning-press" : "carrier-shadow";
