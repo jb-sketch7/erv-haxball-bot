@@ -19,7 +19,10 @@ from haxballgym import (
     GoalReward, KickoffMutator, SharedObs, TimeoutCondition,
     TransitionEngine, VelocityBallToGoal, VelocityPlayerToBall,
 )
-from haxballgym.reward import CurriculumReward, TouchReward, LiuDistanceBallToGoal
+from haxballgym.reward import (
+    CurriculumReward, TouchReward, LiuDistanceBallToGoal, TeamSpiritReward,
+    CrowdingPenalty, AlignBallGoal, PowerShotReward, BreakawayReward,
+)
 
 torch.set_num_threads(1)
 DEVICE = torch.device("cpu")
@@ -58,26 +61,84 @@ def update_status(**values: Any) -> None:
 
 FOCUS_STAGES = [
     ("control", [
-        (TouchReward(), 1.0),
-        (VelocityPlayerToBall(), 0.75),
+        (TeamSpiritReward(CombinedReward(
+            (TouchReward(), 1.0), (VelocityPlayerToBall(), 0.75),
+            (AlignBallGoal(defense=0.35, offense=0.35), 0.35),
+        ), selflessness=0.35), 1.0),
+        (CrowdingPenalty(crowd_dist=95.0), 0.10),
+        (OffBallSupportReward(), 0.20),
     ]),
     ("attack", [
-        (VelocityBallToGoal(), 2.0),
-        (LiuDistanceBallToGoal(), 1.0),
-        (GoalReward(), 5.0),
+        (TeamSpiritReward(CombinedReward(
+            (VelocityBallToGoal(), 1.8), (LiuDistanceBallToGoal(), 0.8),
+            (GoalReward(), 5.0), (PowerShotReward(), 0.45),
+            (BreakawayReward(), 0.35),
+        ), selflessness=0.55), 1.0),
+        (CrowdingPenalty(crowd_dist=95.0), 0.10),
+        (OffBallSupportReward(), 0.30),
     ]),
     ("defense", [
-        (VelocityPlayerToBall(), 1.5),
-        (TouchReward(), 1.0),
-        (GoalReward(), 5.0),
+        (TeamSpiritReward(CombinedReward(
+            (VelocityPlayerToBall(), 0.85), (TouchReward(), 0.75),
+            (AlignBallGoal(defense=1.0, offense=0.0), 0.8),
+            (VelocityBallToGoal(attacked=False), -0.8), (GoalReward(), 5.0),
+        ), selflessness=0.60), 1.0),
+        (CrowdingPenalty(crowd_dist=95.0), 0.10),
+        (OffBallSupportReward(), 0.20),
     ]),
     ("complete-play", [
-        (VelocityPlayerToBall(), 1.0),
-        (VelocityBallToGoal(), 1.0),
-        (TouchReward(), 0.5),
-        (GoalReward(), 5.0),
+        (TeamSpiritReward(CombinedReward(
+            (VelocityPlayerToBall(), 0.8), (VelocityBallToGoal(), 1.0),
+            (TouchReward(), 0.5), (GoalReward(), 5.0),
+            (PowerShotReward(), 0.30), (BreakawayReward(), 0.25),
+            (AlignBallGoal(), 0.25),
+        ), selflessness=0.70), 1.0),
+        (CrowdingPenalty(crowd_dist=95.0), 0.12),
+        (OffBallSupportReward(), 0.35),
     ]),
 ]
+
+
+
+class OffBallSupportReward:
+    """Reward non-carriers for moving into a usable, non-blocking support position.
+
+    The nearest teammate to the ball is treated as the carrier. Other teammates are
+    rewarded for staying at a playable distance and offering a lateral passing angle,
+    rather than standing directly in the carrier's path or crowding the ball.
+    """
+    def reset(self, state):
+        pass
+
+    def get_rewards(self, state, prev, terminated, truncated):
+        n, p = state.n_envs, state.n_players
+        if p < 2:
+            return np.zeros((n, p), dtype=np.float32)
+        d_ball = np.linalg.norm(state.ball_pos[:, None, :] - state.player_pos, axis=-1)
+        same = state.team[:, :, None] == state.team[:, None, :]
+        own_d = np.where(same, d_ball[:, None, :], np.inf)
+        carrier_idx = own_d.argmin(axis=-1)  # carrier for each player's team
+        rows = np.arange(n)[:, None]
+        carrier = state.player_pos[rows, carrier_idx]
+        carrier_ball_dist = d_ball[rows, carrier_idx]
+        is_carrier = carrier_idx == np.arange(p)[None, :]
+        offset = state.player_pos - carrier
+        dist = np.linalg.norm(offset, axis=-1)
+        attack = state.goal_center(attacked=True) - state.ball_pos[:, None, :]
+        attack_norm = np.maximum(np.linalg.norm(attack, axis=-1, keepdims=True), 1e-8)
+        direction = attack / attack_norm
+        lateral = np.abs(direction[..., 0] * offset[..., 1] - direction[..., 1] * offset[..., 0])
+        # Best support is neither on top of the carrier nor far away, with a clear
+        # lateral angle so the carrier has a passing option instead of a teammate blocking.
+        distance_score = np.exp(-np.abs(dist - 190.0) / 150.0)
+        angle_score = np.clip(lateral / 105.0, 0.0, 1.0)
+        forward_block = (np.sum(offset * direction, axis=-1) > 35.0) & (lateral < 55.0)
+        score = distance_score * (0.35 + 0.65 * angle_score)
+        score = np.where(forward_block, score * 0.20, score)
+        # Only activate when a teammate is genuinely carrying/controlling near the ball.
+        controlled = carrier_ball_dist < 42.0
+        score = np.where(controlled & ~is_carrier, score, 0.0)
+        return score.astype(np.float32)
 
 
 def make_env(n_envs: int, n_red: int = 4, n_blue: int = 4) -> Env:
@@ -287,9 +348,9 @@ def train_loop() -> None:
         teams = env.engine._teams.reshape(-1)
         red_idx = np.flatnonzero(teams == RED)
         blue_idx = np.flatnonzero(teams == BLUE)
-        red_t = torch.as_tensor(red_idx, dtype=torch.long)
-        blue_t = torch.as_tensor(blue_idx, dtype=torch.long)
-        batch_players = len(red_idx)
+        all_idx = np.arange(N_ENVS * n_players)
+        all_t = torch.as_tensor(all_idx, dtype=torch.long)
+        batch_players = len(all_idx)
 
         update_status(
             iteration=iteration,
@@ -318,19 +379,17 @@ def train_loop() -> None:
             flat = obs.reshape(N_ENVS * n_players, obs_dim)
             tensor_obs = torch.as_tensor(flat, dtype=torch.float32, device=DEVICE)
             with torch.no_grad():
-                bins, logp, value = model.act(tensor_obs[red_t])
-                opponent_bins = opponent.act(tensor_obs[blue_t])[0]
-            S["obs"][t] = tensor_obs[red_t].cpu()
+                bins, logp, value = model.act(tensor_obs[all_t])
+            S["obs"][t] = tensor_obs[all_t].cpu()
             S["bins"][t] = bins.cpu()
             S["logp"][t] = logp.cpu()
             S["value"][t] = value.cpu()
 
             acts = np.zeros((N_ENVS * n_players, 3), dtype=np.int64)
-            acts[red_idx] = bins.cpu().numpy()
-            acts[blue_idx] = opponent_bins.cpu().numpy()
+            acts[all_idx] = bins.cpu().numpy()
             obs, rewards, terminated, truncated = env.step(acts.reshape(N_ENVS, n_players, 3))
-            S["reward"][t] = torch.as_tensor(rewards.reshape(-1)[red_idx], dtype=torch.float32)
-            dones = np.repeat((terminated | truncated).astype(np.float32), n_players)[red_idx]
+            S["reward"][t] = torch.as_tensor(rewards.reshape(-1)[all_idx], dtype=torch.float32)
+            dones = np.repeat((terminated | truncated).astype(np.float32), n_players)[all_idx]
             S["done"][t] = torch.as_tensor(dones, dtype=torch.float32)
 
         if stop_event.is_set():
@@ -338,7 +397,7 @@ def train_loop() -> None:
 
         with torch.no_grad():
             flat = obs.reshape(N_ENVS * n_players, obs_dim)
-            last_value = model(torch.as_tensor(flat, dtype=torch.float32)[red_t])[3].cpu()
+            last_value = model(torch.as_tensor(flat, dtype=torch.float32)[all_t])[3].cpu()
 
         advantages = torch.zeros_like(S["reward"])
         last = torch.zeros(batch_players)
