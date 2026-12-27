@@ -349,7 +349,8 @@ class DuelTechniqueReward:
         attack = state.goal_center(attacked=True) - state.ball_pos
         attack_norm = np.maximum(np.linalg.norm(attack, axis=-1), 1e-6)
         direction = attack / attack_norm[:, None]
-        ball_forward = np.sum(state.ball_vel * direction, axis=-1)
+        ball_velocity = np.asarray(state.ball_vel).reshape(state.n_envs, -1, 2)[:, 0, :]
+        ball_forward = np.sum(ball_velocity * direction, axis=-1)
         player_forward = np.sum(state.player_vel[:, r, :] * direction, axis=-1)
         dribble_lane = (ball_gap > 9.0) & (ball_gap < 38.0)
         out[:, r] += (controlled & dribble_lane).astype(np.float32) * np.clip(ball_forward / 5.0, 0.0, 0.035)
