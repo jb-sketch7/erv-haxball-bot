@@ -85,7 +85,7 @@ main>.hint{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
 <button id="join" type="submit">Join room</button><button id="stop" type="button">Disconnect</button>
 </form>
 <div class="status" id="status">Ready. Use only your own rooms, private rooms, or rooms where you have the host’s permission.</div>
-<section class="training" id="trainingCenter"><h2>Neural model and match data</h2><label for="mode">Playing mode</label><select id="mode" disabled><option value="play" selected>Play with saved tactics · recording off</option></select><div class="metrics" id="samples">Loading knowledge...</div><div class="metrics" id="analysis">ERV will use its saved knowledge to make decisions.</div><div class="hint">ERV uses its tactical planner for movement, defending, passing, and shooting. The PPO model is still being evaluated and will not control live matches until it passes real-world tests. Neon stores match history; it does not train model weights by itself.</div></section><section class="training" id="simulationCenter">
+<section class="training" id="trainingCenter"><h2>Neural model and match data</h2><label for="mode">Playing mode</label><select id="mode" disabled><option value="play" selected>Play with saved tactics · recording off</option></select><div class="metrics" id="samples">Loading knowledge...</div><div class="metrics" id="analysis">ERV will use its saved knowledge to make decisions.</div><div class="hint">ERV uses its tactical planner for movement, defending, passing, and shooting. HaxBallGym movement assistance is enabled only for a 42-feature model that passes the simulator's cross-format head-to-head gate. Tactical logic keeps all possession, passes, shots and defense. Neon stores policy artifacts; live matches do not train weights.</div></section><section class="training" id="simulationCenter">
 <h2>SELF-PLAY SIMULATOR</h2>
 <div class="hint">Native HaxBall physics · adaptive 1v1–4v4 self-play · weak-skill training · rotating tactical drills.</div>
 <div class="metrics" id="simStatus">Checking simulator connection…</div>
@@ -179,12 +179,11 @@ fetch('/api/training/policy',{cache:'no-store'}).then(response=>{
  if(!response.ok)throw new Error('HTTP '+response.status);
  return response.json();
 }).then(policy=>{
- if(![16,42].includes(policy.obs_dim)||(policy.obs_dim===42&&policy.obs_type!=='shared-nearest')||!policy.trunk0||!policy.trunk2||!policy.head_x||!policy.head_y||!policy.head_k)
-  throw new Error('The policy does not match ERV’s supported observation formats.');
+ if(policy.obs_dim!==42||policy.obs_type!=='shared-nearest'||policy.deployment_gate_passed!==true
+   ||!policy.trunk0||!policy.trunk2||!policy.head_x||!policy.head_y||!policy.head_k)
+  throw new Error('HaxBallGym policy has not passed the 1v1–4v4 head-to-head evaluation gate.');
  neuralPolicy=policy;neuralPolicyStatus='ready';
- document.getElementById('analysis').textContent=policy.obs_dim===42
-  ?'Saved policy file detected: '+(policy.name||'ERV')+'. Live decisions still use the tactical planner; this file is not yet driving match controls.'
-  :'Saved 1v1 policy file detected. Live decisions still use the tactical planner.';
+ document.getElementById('analysis').textContent='HaxBallGym 42-feature policy loaded: '+(policy.name||'ERV')+'. It assists only aligned teammate-support movement; ERV tactics keeps control of possession, passing, shots, corner plays and defensive coverage.';
  updateLearningStats();
 }).catch(error=>{
  neuralPolicyStatus='unavailable';
@@ -498,9 +497,33 @@ function think(r){
   }
   // The PPO network remains experimental and does not control live actions.
   neuralLastAction={dx:0,dy:0,kick:false,valid:false};
+  const tacticalMove=steerDirection(decision.target,mine,velocities.get(r.currentPlayerId)||{x:0,y:0});
+  let learnedSupportMove=null;
+  const modelMayHelp=["support-run","supporting"].includes(decision.role)
+    && neuralPolicy?.obs_dim===42
+    && neuralPolicy?.deployment_gate_passed===true
+    && !ownsBall;
+  if(modelMayHelp){
+    try{
+      const learned=neuralAction(buildNeuralObservation(
+        team,r.currentPlayerId,mine,velocities.get(r.currentPlayerId)||{x:0,y:0},
+        ball,ballV,tacticalPlayers
+      ));
+      const mirrorX=team===1?1:-1;
+      const candidate={x:learned.dx*mirrorX,y:learned.dy};
+      const dot=candidate.x*tacticalMove.x+candidate.y*tacticalMove.y;
+      const magnitude=Math.hypot(candidate.x,candidate.y);
+      // The learned policy can refine an off-ball run only when it agrees with
+      // the tactical target. It cannot reverse a run or override a shot/pass.
+      if(magnitude>0&&dot>=0.75){
+        learnedSupportMove=candidate;
+        neuralLastAction={dx:learned.dx,dy:learned.dy,kick:false,valid:true};
+      }
+    }catch(error){console.debug('ERV HaxBallGym support fallback:',error?.message||error)}
+  }
   const move=directAction
     ?{x:directAction.dirX,y:directAction.dirY}
-    :steerDirection(decision.target,mine,velocities.get(r.currentPlayerId)||{x:0,y:0});
+    :(learnedSupportMove||tacticalMove);
   const kickIntent=directAction?directAction.kick:decision.kick;
   const doKick=Boolean(kickIntent&&now-lastKick>34);
   if(doKick)lastKick=now;
