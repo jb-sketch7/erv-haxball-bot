@@ -528,7 +528,8 @@ def load_seed_policy(model: Policy) -> bool:
         request = urllib.request.Request(BOT_API + "/api/training/policy", headers={"User-Agent": "ERV-simulator"})
         with urllib.request.urlopen(request, timeout=12) as response:
             policy = json.loads(response.read().decode("utf-8"))
-        if policy.get("obs_dim") != 42 or policy.get("obs_type") != "shared-nearest":
+        if (policy.get("obs_dim") != 42 or policy.get("obs_type") != "shared-nearest"
+                or policy.get("deployment_gate_passed") is not True):
             return False
         layer_from_policy(model.trunk[0], policy["trunk0"])
         layer_from_policy(model.trunk[2], policy["trunk2"])
@@ -551,7 +552,10 @@ def load_seed_policy(model: Policy) -> bool:
         return False
 
 
-def export_policy(model: Policy, env: Env, iteration: int) -> dict[str, Any]:
+def export_policy(
+    model: Policy, env: Env, iteration: int,
+    evaluation: dict[str, dict[str, int]] | None = None,
+) -> dict[str, Any]:
     engine = env.engine
     goal_x = float(max(
         np.abs(engine._goal_p0[:, 0]).max(),
@@ -580,10 +584,14 @@ def export_policy(model: Policy, env: Env, iteration: int) -> dict[str, Any]:
         "head_x": layer(model.head_x),
         "head_y": layer(model.head_y),
         "head_k": layer(model.head_k),
+        "deployment_gate_passed": evaluation is not None,
+        "evaluation": evaluation,
     }
 
 
 def push_policy(policy: dict[str, Any]) -> None:
+    if policy.get("deployment_gate_passed") is not True or not policy.get("evaluation"):
+        raise RuntimeError("Refusing to publish a policy without a passing cross-format evaluation.")
     if not PUSH_TOKEN:
         raise RuntimeError("ERV_SIM_PUSH_TOKEN is not configured")
     payload = json.dumps({"policy": policy}, separators=(",", ":")).encode("utf-8")
@@ -679,6 +687,7 @@ def train_loop() -> None:
 
     best_net = -10**9
     best_state = copy.deepcopy(model.state_dict())
+    best_evaluation: dict[str, dict[str, int]] | None = None
     has_evaluated_checkpoint = False
     update_status(message=(
         "Loaded the current saved ERV policy; new weights will not be published until cross-format evaluation passes."
@@ -802,31 +811,46 @@ def train_loop() -> None:
                 nn.utils.clip_grad_norm_(model.parameters(), 0.5)
                 optimizer.step()
 
-        if iteration % 5 == 0:
-            red_goals, blue_goals = evaluate(model)
-            net = red_goals - blue_goals
-            publish_message = "best policy retained"
-            if net >= best_net:
+        if iteration >= 20 and iteration % 5 == 0:
+            # Compare against the current best saved weights, never against a
+            # weak chase-only opponent or an arbitrarily selected older snapshot.
+            incumbent = Policy(obs_dim).to(DEVICE)
+            incumbent.load_state_dict(best_state)
+            format_results = evaluate(model, incumbent)
+            net = sum(item["net"] for item in format_results.values())
+            candidate_goals = sum(item["candidate_goals"] for item in format_results.values())
+            incumbent_goals = sum(item["opponent_goals"] for item in format_results.values())
+            format_floor = min(item["net"] for item in format_results.values())
+            gate_passed = (format_floor >= -2 and net >= 4)
+            publish_message = "candidate rejected; incumbent policy kept"
+            if gate_passed:
                 best_net = net
                 best_state = copy.deepcopy(model.state_dict())
+                best_evaluation = format_results
                 has_evaluated_checkpoint = True
                 best_model = Policy(obs_dim).to(DEVICE)
                 best_model.load_state_dict(best_state)
                 try:
-                    push_policy(export_policy(best_model, seed_env, iteration))
-                    publish_message = "new best policy published to Neon"
+                    push_policy(export_policy(best_model, seed_env, iteration, best_evaluation))
+                    publish_message = "candidate passed H2H in 1v1–4v4 and was published"
                 except Exception as exc:
-                    publish_message = f"best policy retained locally; upload retry on STOP: {exc}"
+                    publish_message = f"candidate passed H2H; upload retry on STOP: {exc}"
+            else:
+                summary = ", ".join(f"{mode} {result['net']:+d}" for mode, result in format_results.items())
+                publish_message = f"rejected by H2H gate (total {net:+d}; formats: {summary})"
+
             pool.append({k: v.detach().clone() for k, v in model.state_dict().items()})
             if len(pool) > 12:
                 pool.pop(0)
             update_status(
-                iteration=iteration, best_score=best_net, last_score=net,
-                red_goals=red_goals, blue_goals=blue_goals,
+                iteration=iteration, best_score=best_net if has_evaluated_checkpoint else None,
+                last_score=net, red_goals=candidate_goals, blue_goals=incumbent_goals,
+                evaluation_by_format=format_results,
+                deployment_gate_passed=gate_passed,
                 format=f"{n_red}v{n_blue}", focus=focus_name,
                 skill_scores=dict(skill_tracker.scores),
                 weakest_skill=weakest_skill,
-                message=f"Training {n_red}v{n_blue} · focus: {focus_name} · weakest: {weakest_skill} · {N_ENVS} parallel matches · {publish_message}",
+                message=f"H2H candidate vs saved ERV · total {net:+d} · weakest: {weakest_skill} · {publish_message}",
             )
 
     # Always publish the best fully evaluated checkpoint on a manual stop.
@@ -834,7 +858,9 @@ def train_loop() -> None:
         final_model = Policy(obs_dim).to(DEVICE)
         final_model.load_state_dict(best_state)
         try:
-            push_policy(export_policy(final_model, seed_env, iteration))
+            if best_evaluation is None:
+                raise RuntimeError("No passing evaluation is attached to the selected checkpoint.")
+            push_policy(export_policy(final_model, seed_env, iteration, best_evaluation))
         except Exception as exc:
             update_status(message=f"Stopped; best evaluated policy upload failed: {exc}")
     else:
