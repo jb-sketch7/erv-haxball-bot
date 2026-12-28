@@ -471,10 +471,10 @@ const patternMemory=window.ERVPatternMemory?window.ERVPatternMemory.create(item=
 let ervBrainLastRequest=0,ervBrainAdvice=null,ervBrainBusy=false,ervBrainStatus='waiting';
 async function requestErvBrain(decision,context){
  const now=Date.now();
- let sharedLast=0;try{sharedLast=Number(localStorage.getItem("erv_brain_last_request")||0)}catch(_){}
+ let sharedLast=0;try{sharedLast=Number(localStorage.getItem("erv_brain_last_request_v2")||0)}catch(_){}
  if(ervBrainBusy||now-ervBrainLastRequest<900000||now-sharedLast<900000)return;
  ervBrainBusy=true;ervBrainLastRequest=now;
- try{localStorage.setItem("erv_brain_last_request",String(now))}catch(_){}
+ try{localStorage.setItem("erv_brain_last_request_v2",String(now))}catch(_){}
  try{
   const response=await fetch("/api/brain/advice",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
    role:decision.role,reason:decision.reason,teamSize:decision.teamSize,opponentCount:decision.opponentCount,
