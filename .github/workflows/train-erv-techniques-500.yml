@@ -59,8 +59,8 @@ jobs:
           ERV_EVAL_DECISIONS: "100"
           ERV_LIVE_POLICY_PATH: simulator/live-policy.json
         run: |
-          cd simulator
-          python train_techniques.py
+          # Run from repository root so checkpoint_file() resolves correctly.
+          python simulator/train_techniques.py
 
       - name: Upload technique candidate and training checkpoint
         if: always()
