@@ -695,21 +695,27 @@ class ERVTacticalScenarioMutator(ScenarioMutator):
 STADIUMS = ("classic", "futsal-classic")
 
 
+_ENV_SEED_COUNTER = int(time.time_ns() % 2_000_000_000)
+
+
 def make_env(
     n_envs: int, n_red: int = 4, n_blue: int = 4,
     stadium: str = "classic",
 ) -> Env:
+    global _ENV_SEED_COUNTER
+    _ENV_SEED_COUNTER = (_ENV_SEED_COUNTER + 104729) % 2_000_000_000
+    seed = _ENV_SEED_COUNTER
     engine = TransitionEngine(
         n_envs, n_red, n_blue, step_limit=2400, tick_skip=TICK_SKIP, stadium=stadium
     )
     obs_builder = SharedObs(k_team=3, k_opp=3, pos_coef="auto")
     curriculum = CurriculumReward([terms for _, terms in FOCUS_STAGES])
-    drill_mutator = ERVTacticalScenarioMutator(rng=17 + n_red * 10 + n_blue)
-    random_mutator = RandomStateMutator(rng=31 + n_red * 10 + n_blue)
+    drill_mutator = ERVTacticalScenarioMutator(rng=seed)
+    random_mutator = RandomStateMutator(rng=seed + 1009)
     state_mutator = MultiSetter(
         [random_mutator, drill_mutator],
         weights=[0.25, 0.75],
-        rng=47 + n_red * 10 + n_blue,
+        rng=seed + 2017,
     )
     return Env(
         engine=engine,
@@ -1161,11 +1167,12 @@ def clear_training_checkpoint() -> None:
 
 def train_loop() -> None:
     global worker
-    torch.manual_seed(7)
-    rng = np.random.default_rng(7)
+    training_seed = int(os.getenv("ERV_TRAIN_SEED", str(time.time_ns() % 2_000_000_000)))
+    torch.manual_seed(training_seed)
+    rng = np.random.default_rng(training_seed)
 
-    # 60% of the 2,000-iteration curriculum is dedicated to 1v1.
-    formats = [(1, 1)] * 300 + [(2, 2)] * 100 + [(3, 3)] * 50 + [(4, 4)] * 50
+    # Balanced 1v1–4v4 rotation: no format is left as a minor afterthought.
+    formats = [(1, 1)] * 125 + [(2, 2)] * 125 + [(3, 3)] * 125 + [(4, 4)] * 125
     format_focus = {
         1: ["duel-control", "finishing", "interception", "complete-play"],
         2: ["ball-control", "attack-support", "cover-and-intercept", "team-play"],
@@ -1396,7 +1403,7 @@ def train_loop() -> None:
     # A resumed run may already be at its target iteration. Re-evaluate the
     # saved final checkpoint against the immutable approved policy before deciding
     # whether it is safe to publish; reaching the iteration count alone is not approval.
-    if not has_evaluated_checkpoint and MAX_ITERATIONS > 0 and iteration >= MAX_ITERATIONS:
+    if not has_evaluated_checkpoint and iteration > resumed_iteration:
         final_incumbent = Policy(obs_dim).to(DEVICE)
         final_incumbent.load_state_dict(incumbent_state)
         final_results = evaluate(
