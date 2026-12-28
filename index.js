@@ -486,6 +486,7 @@ async function requestErvBrain(decision,context){
  try{
   const response=await fetch("/api/brain/advice",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
    role:String(decision.role||"unknown"),reason:decision.reason,teamSize:decision.teamSize,opponentCount:decision.opponentCount,
+   team:context.team,selfId:context.selfId,owner:decision.owner?{id:decision.owner.id,team:decision.owner.team}:null,
    mine:context.mine,mineVelocity:context.mineVelocity,ball:context.ball,ballVelocity:context.ballVelocity,
    players:context.players.map(p=>({id:p.id,team:p.team,x:p.pos.x,y:p.pos.y,vx:p.velocity?.x||0,vy:p.velocity?.y||0})),
    owner:decision.owner?{id:decision.owner.id,team:decision.owner.team}:null,
@@ -547,7 +548,7 @@ function think(r){
   // (passes, support, pressing and defensive duties) remain with ERV Tactics.
   let directAction=null;
   const ownsBall=decision.owner&&String(decision.owner.id)===String(r.currentPlayerId);
-  requestErvBrain(decision,{mine,mineVelocity:velocities.get(r.currentPlayerId)||{x:0,y:0},ball,ballVelocity:ballV,players:tacticalPlayers});
+  requestErvBrain(decision,{team,selfId:r.currentPlayerId,mine,mineVelocity:velocities.get(r.currentPlayerId)||{x:0,y:0},ball,ballVelocity:ballV,players:tacticalPlayers});
   const currentOwner=decision.owner?{id:decision.owner.id,team:decision.owner.team}:null;
   if(lastBrainOwner&&currentOwner&&String(lastBrainOwner.id)!==String(currentOwner.id)
     &&lastBrainOwner.team===team&&currentOwner.team!==team&&now-lastBrainFeedbackAt>1800){
@@ -927,6 +928,8 @@ app.post("/api/brain/advice", async (req,res) => {
   console.log("[ERV Brain] advice request received; role="+brainTelemetry.lastRole);
   const compact={
     role:String(body.role), reason:String(body.reason||"").slice(0,180),
+    team:body.team===1?1:body.team===2?2:0,selfId:body.selfId??null,
+    owner:body.owner?{id:body.owner.id??null,team:body.owner.team===1?1:body.owner.team===2?2:0}:null,
     teamSize:Math.max(1,Math.min(4,Number(body.teamSize)||1)),
     opponentCount:Math.max(0,Math.min(4,Number(body.opponentCount)||0)),
     mine:{x:Math.round(body.mine.x),y:Math.round(body.mine.y),
@@ -934,7 +937,7 @@ app.post("/api/brain/advice", async (req,res) => {
     ball:{x:Math.round(body.ball.x),y:Math.round(body.ball.y),
       vx:Math.round(Number(body.ballVelocity?.x)||0),vy:Math.round(Number(body.ballVelocity?.y)||0)},
     players:body.players.map(p=>({
-      team:p.team===1?1:p.team===2?2:0,
+      id:p.id??null,team:p.team===1?1:p.team===2?2:0,
       x:Math.round(Number(p.x)||0),y:Math.round(Number(p.y)||0),
       vx:Math.round(Number(p.vx)||0),vy:Math.round(Number(p.vy)||0)
     })),
