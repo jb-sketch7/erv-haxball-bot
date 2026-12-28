@@ -471,8 +471,10 @@ const patternMemory=window.ERVPatternMemory?window.ERVPatternMemory.create(item=
 let ervBrainLastRequest=0,ervBrainAdvice=null,ervBrainBusy=false,ervBrainStatus='waiting';
 async function requestErvBrain(decision,context){
  const now=Date.now();
- if(ervBrainBusy||now-ervBrainLastRequest<18000)return;
+ let sharedLast=0;try{sharedLast=Number(localStorage.getItem("erv_brain_last_request")||0)}catch(_){}
+ if(ervBrainBusy||now-ervBrainLastRequest<900000||now-sharedLast<900000)return;
  ervBrainBusy=true;ervBrainLastRequest=now;
+ try{localStorage.setItem("erv_brain_last_request",String(now))}catch(_){}
  try{
   const response=await fetch("/api/brain/advice",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
    role:decision.role,reason:decision.reason,teamSize:decision.teamSize,opponentCount:decision.opponentCount,
@@ -826,10 +828,13 @@ app.post("/api/training/policy",async(req,res)=>{
 const brainRate = new Map();
 app.post("/api/brain/advice", async (req,res) => {
   if (!process.env.GROQ_API_KEY) return res.status(503).json({ok:false,enabled:false,error:"groq_key_missing"});
-  const now=Date.now(), ip=req.ip||"unknown", slot=brainRate.get(ip)||{start:now,count:0};
-  if(now-slot.start>60000){slot.start=now;slot.count=0}
-  slot.count++; brainRate.set(ip,slot);
-  if(slot.count>30)return res.status(429).json({ok:false,error:"rate_limited"});
+  const now=Date.now(), ip=req.ip||"unknown", day=new Date(now).toISOString().slice(0,10);
+  const slot=brainRate.get(ip)||{minuteStart:now,minuteCount:0,day,dayCount:0};
+  if(now-slot.minuteStart>60000){slot.minuteStart=now;slot.minuteCount=0}
+  if(slot.day!==day){slot.day=day;slot.dayCount=0}
+  slot.minuteCount++;slot.dayCount++;brainRate.set(ip,slot);
+  // Stay below Groq's documented Free-plan Qwen quota (100 requests/day, 10/min).
+  if(slot.minuteCount>8||slot.dayCount>90)return res.status(429).json({ok:false,error:"free_quota_guard"});
   const body=req.body||{};
   const allowedRoles=["shooting","passing","bank-passing","danger-pass","dribbling","self-pass","wall-self-pass","feint-fake","feint-exit","support-run","supporting","receiving-pass","goal-cover","pressing","carrier-shadow","ball-winning-press","covering-lane","direct-ball-press","1v1-controlled-press","1v1-active-press","1v1-shot-lane","defensive-clearance"];
   if(!allowedRoles.includes(String(body.role||"")) || !body.ball || !body.mine
