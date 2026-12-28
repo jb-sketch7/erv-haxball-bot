@@ -465,6 +465,25 @@ function runGoalCelebration(r,team,mine,players,now){
  return true;
 }
 const patternMemory=window.ERVPatternMemory?window.ERVPatternMemory.create(item=>saveExample(item)):null;
+
+// The AI runs asynchronously at a low frequency. It can annotate strategy,
+// but it cannot override the real-time physics controller or train in-match.
+let ervBrainLastRequest=0,ervBrainAdvice=null,ervBrainBusy=false;
+async function requestErvBrain(decision,context){
+ const now=Date.now();
+ if(ervBrainBusy||now-ervBrainLastRequest<18000)return;
+ ervBrainBusy=true;ervBrainLastRequest=now;
+ try{
+  const response=await fetch("/api/brain/advice",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+   role:decision.role,reason:decision.reason,teamSize:decision.teamSize,opponentCount:decision.opponentCount,
+   mine:context.mine,ball:context.ball,ballVelocity:context.ballVelocity,players:context.players,
+   prediction:decision.prediction
+  })});
+  const result=await response.json().catch(()=>({}));
+  if(result.ok&&result.advice){ervBrainAdvice=result.advice;window.__ervBrainAdvice=ervBrainAdvice;}
+ }catch(error){console.debug("ERV Brain advice unavailable:",error?.message||error)}
+ finally{ervBrainBusy=false}
+}
 function think(r){
  ticks++;
   const me=r.currentPlayer,team=teamId(me),ball=point(r.getBall?.(),false),players=Array.isArray(r.state?.players)?r.state.players:[],now=Date.now();
@@ -582,7 +601,7 @@ function think(r){
    }
   }else if(mode==='learn'&&!decision.owner&&now-lastDribbleAt>1800){lastPossessor=null}
   if(ticks%90===0){
-   document.getElementById('analysis').textContent='Plan '+role+' · '+(decision.reason||'evaluación de cancha')+' · '+(decision.plannedAlternatives||0)+' alternatives · prediction '+(ballForecast.length?'physics-based':'estimated')+' · look-ahead: '+Math.round(decision.prediction?.lookPoint?.x||0)+','+Math.round(decision.prediction?.lookPoint?.y||0)+' · +0.24s: '+Math.round(decision.prediction?.ballIn025?.x||0)+','+Math.round(decision.prediction?.ballIn025?.y||0)+' · own/opponent arrival: '+(decision.prediction?.bestOwnArrival??'—')+'/'+(decision.prediction?.bestOpponentArrival??'—')+' s · '+decision.teamSize+' teammates / '+decision.opponentCount+' opponents.';
+   document.getElementById('analysis').textContent='Plan '+role+' · '+(decision.reason||'evaluación de cancha')+' · '+(decision.plannedAlternatives||0)+' alternatives · prediction '+(ballForecast.length?'physics-based':'estimated')+' · look-ahead: '+Math.round(decision.prediction?.lookPoint?.x||0)+','+Math.round(decision.prediction?.lookPoint?.y||0)+' · +0.24s: '+Math.round(decision.prediction?.ballIn025?.x||0)+','+Math.round(decision.prediction?.ballIn025?.y||0)+' · own/opponent arrival: '+(decision.prediction?.bestOwnArrival??'—')+'/'+(decision.prediction?.bestOpponentArrival??'—')+' s · '+decision.teamSize+' teammates / '+decision.opponentCount+' opponents.'+(ervBrainAdvice?' · BRAIN '+ervBrainAdvice.focus+'/'+ervBrainAdvice.risk+': '+ervBrainAdvice.advice:' · Brain: waiting for tactical review');
    updateLearningStats();
   }
   return;
@@ -796,6 +815,72 @@ app.post("/api/training/policy",async(req,res)=>{
     await pool.query("INSERT INTO public.erv_policy_artifacts (policy,source) VALUES ($1::jsonb,'self-play')",[JSON.stringify(policy)]);
     res.json({ok:true,saved:true,name:policy.name||"ERV"});
   }catch(error){console.error("Policy save error:",error.message);res.status(500).json({ok:false,error:"policy_save_failed"})}
+});
+
+
+// ERV Brain: asynchronous strategic review through Groq. Never called from the
+// physics tick itself; live movement remains deterministic and latency-safe.
+const brainRate = new Map();
+app.post("/api/brain/advice", async (req,res) => {
+  if (!process.env.GROQ_API_KEY) return res.status(503).json({ok:false,enabled:false,error:"groq_key_missing"});
+  const now=Date.now(), ip=req.ip||"unknown", slot=brainRate.get(ip)||{start:now,count:0};
+  if(now-slot.start>60000){slot.start=now;slot.count=0}
+  slot.count++; brainRate.set(ip,slot);
+  if(slot.count>30)return res.status(429).json({ok:false,error:"rate_limited"});
+  const body=req.body||{};
+  const allowedRoles=["shooting","passing","bank-passing","danger-pass","dribbling","self-pass","wall-self-pass","feint-fake","feint-exit","support-run","supporting","receiving-pass","goal-cover","pressing","carrier-shadow","ball-winning-press","covering-lane","direct-ball-press","1v1-controlled-press","1v1-active-press","1v1-shot-lane","defensive-clearance"];
+  if(!allowedRoles.includes(String(body.role||"")) || !body.ball || !body.mine
+    || ![body.ball.x,body.ball.y,body.mine.x,body.mine.y].every(Number.isFinite)
+    || !Array.isArray(body.players) || body.players.length>12)
+    return res.status(400).json({ok:false,error:"invalid_snapshot"});
+  const compact={
+    role:String(body.role), reason:String(body.reason||"").slice(0,180),
+    teamSize:Math.max(1,Math.min(4,Number(body.teamSize)||1)),
+    opponentCount:Math.max(0,Math.min(4,Number(body.opponentCount)||0)),
+    mine:{x:Math.round(body.mine.x),y:Math.round(body.mine.y)},
+    ball:{x:Math.round(body.ball.x),y:Math.round(body.ball.y),
+      vx:Math.round(Number(body.ballVelocity?.x)||0),vy:Math.round(Number(body.ballVelocity?.y)||0)},
+    players:body.players.map(p=>({
+      team:p.team===1?1:p.team===2?2:0,
+      x:Math.round(Number(p.x)||0),y:Math.round(Number(p.y)||0),
+      vx:Math.round(Number(p.vx)||0),vy:Math.round(Number(p.vy)||0)
+    })),
+    prediction:body.prediction&&typeof body.prediction==="object"?{
+      ownArrival:Number(body.prediction.bestOwnArrival)||null,
+      opponentArrival:Number(body.prediction.bestOpponentArrival)||null,
+      openGoalLane:Boolean(body.prediction.openGoalLane),
+      opponentShotThreat:Boolean(body.prediction.opponentShotThreat)
+    }:{}
+  };
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),7000);
+  try{
+    const response=await fetch("https://api.groq.com/openai/v1/chat/completions",{
+      method:"POST",
+      headers:{"Authorization":"Bearer "+process.env.GROQ_API_KEY,"Content-Type":"application/json"},
+      body:JSON.stringify({
+        model:process.env.GROQ_MODEL||"qwen/qwen3.8-27b",
+        messages:[
+          {role:"system",content:"You are ERV Brain, a tactical analyst for HaxBall. Analyze only the supplied compact game state. Return JSON only with keys: focus (one of ball_control, pass, shoot, defend, press, support, space), risk (low, medium, high), advice (one short Spanish sentence), confidence (number 0 to 1). Do not invent unseen teammates, ball height, or actions. Prefer preserving possession when a dribble is unsafe; protect the goal when defending. This is advice for a separate deterministic controller, not direct movement commands."},
+          {role:"user",content:JSON.stringify(compact)}
+        ],
+        temperature:0.2,max_tokens:180,response_format:{type:"json_object"},reasoning_effort:"medium"
+      }),
+      signal:controller.signal
+    });
+    const data=await response.json().catch(()=>({}));
+    if(!response.ok)return res.status(response.status===429?429:502).json({ok:false,error:"groq_request_failed",detail:String(data?.error?.message||"Provider request failed").slice(0,180)});
+    const raw=data?.choices?.[0]?.message?.content||"{}";
+    let parsed;try{parsed=JSON.parse(raw)}catch(_){throw new Error("invalid_model_json")}
+    const focuses=["ball_control","pass","shoot","defend","press","support","space"];
+    const risks=["low","medium","high"];
+    res.json({ok:true,model:process.env.GROQ_MODEL||"qwen/qwen3.8-27b",
+      advice:{focus:focuses.includes(parsed.focus)?parsed.focus:"ball_control",
+      risk:risks.includes(parsed.risk)?parsed.risk:"medium",
+      advice:String(parsed.advice||"Mantener la decisión táctica actual.").slice(0,220),
+      confidence:Math.max(0,Math.min(1,Number(parsed.confidence)||0))}});
+  }catch(error){
+    res.status(502).json({ok:false,error:error.name==="AbortError"?"groq_timeout":"brain_unavailable"});
+  }finally{clearTimeout(timer)}
 });
 
 app.get("/health",(_req,res)=>res.json({ok:true,bot:"ERV Bot",database:dbReady?"connected":(pool?"starting":"not_configured"),...client}));
