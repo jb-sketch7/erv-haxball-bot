@@ -41,6 +41,16 @@ async function initDatabase() {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS public.erv_brain_feedback (
+      id BIGSERIAL PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      payload JSONB NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  await pool.query("CREATE INDEX IF NOT EXISTS erv_brain_feedback_recent_idx ON public.erv_brain_feedback (created_at DESC)");
   dbReady = true;
   console.log("ERV training database ready");
 }
@@ -468,16 +478,18 @@ const patternMemory=window.ERVPatternMemory?window.ERVPatternMemory.create(item=
 
 // Qwen/Groq strategic review: asynchronous and never blocks the physics loop.
 let ervBrainLastRequest=0,ervBrainAdvice=null,ervBrainBusy=false,ervBrainStatus='waiting',ervBrainRetryAt=0;
+let lastBrainOwner=null,lastBrainFeedbackAt=0;
 async function requestErvBrain(decision,context){
  const now=Date.now();
- let sharedLast=0;try{sharedLast=Number(localStorage.getItem("erv_brain_last_success_v3")||0)}catch(_){}
- if(ervBrainBusy||now<ervBrainRetryAt||now-ervBrainLastRequest<15000||now-sharedLast<60000)return;
+ if(ervBrainBusy||now<ervBrainRetryAt||now-ervBrainLastRequest<12000)return;
  ervBrainBusy=true;ervBrainLastRequest=now;ervBrainStatus='requesting';window.__ervBrainStatus=ervBrainStatus;
  try{
   const response=await fetch("/api/brain/advice",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
    role:String(decision.role||"unknown"),reason:decision.reason,teamSize:decision.teamSize,opponentCount:decision.opponentCount,
+   team:context.team,selfId:context.selfId,owner:decision.owner?{id:decision.owner.id,team:decision.owner.team}:null,
    mine:context.mine,mineVelocity:context.mineVelocity,ball:context.ball,ballVelocity:context.ballVelocity,
    players:context.players.map(p=>({id:p.id,team:p.team,x:p.pos.x,y:p.pos.y,vx:p.velocity?.x||0,vy:p.velocity?.y||0})),
+   owner:decision.owner?{id:decision.owner.id,team:decision.owner.team}:null,
    prediction:decision.prediction
   })});
   const result=await response.json().catch(()=>({}));
@@ -536,7 +548,18 @@ function think(r){
   // (passes, support, pressing and defensive duties) remain with ERV Tactics.
   let directAction=null;
   const ownsBall=decision.owner&&String(decision.owner.id)===String(r.currentPlayerId);
-  requestErvBrain(decision,{mine,mineVelocity:velocities.get(r.currentPlayerId)||{x:0,y:0},ball,ballVelocity:ballV,players:tacticalPlayers});
+  requestErvBrain(decision,{team,selfId:r.currentPlayerId,mine,mineVelocity:velocities.get(r.currentPlayerId)||{x:0,y:0},ball,ballVelocity:ballV,players:tacticalPlayers});
+  const currentOwner=decision.owner?{id:decision.owner.id,team:decision.owner.team}:null;
+  if(lastBrainOwner&&currentOwner&&String(lastBrainOwner.id)!==String(currentOwner.id)
+    &&lastBrainOwner.team===team&&currentOwner.team!==team&&now-lastBrainFeedbackAt>1800){
+    lastBrainFeedbackAt=now;
+    fetch("/api/brain/feedback",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({sessionId:browserSessionId,eventType:"turnover",previousOwner:lastBrainOwner,
+        currentOwner,role:decision.role,reason:decision.reason,mine,ball,ballVelocity:ballV,
+        players:tacticalPlayers.slice(0,8).map(p=>({id:p.id,team:p.team,x:p.pos.x,y:p.pos.y,vx:p.velocity.x,vy:p.velocity.y}))})})
+      .catch(error=>console.debug("ERV brain feedback:",error?.message||error));
+  }
+  if(currentOwner)lastBrainOwner=currentOwner;
   const plannerEligible=false; // Temporarily disabled: approximate planner touches were destabilizing ball control.
   if(plannerEligible){
    try{
@@ -560,6 +583,28 @@ function think(r){
   }
   // A gate-approved HaxBallGym policy may control carrier movement and kick mode.\n  // ERV Tactics remains responsible for passing, shot selection and defensive coverage.
   neuralLastAction={dx:0,dy:0,kick:false,valid:false};
+  const brainFresh=Boolean(ervBrainAdvice&&now-(Number(ervBrainAdvice.receivedAt)||0)<22000
+    &&Number(ervBrainAdvice.confidence)>=0.70);
+  // Qwen can choose between two validated defensive shapes; it cannot invent
+  // a shot, pass target, or raw movement vector.
+  if(brainFresh&&!ownsBall&&decision.owner&&decision.owner.team!==team){
+    const bounds=readFieldBounds(r);
+    const ownGoalX=team===1?-bounds.halfX:bounds.halfX;
+    const carrier=decision.owner.future||decision.owner.pos||ball;
+    if(ervBrainAdvice.focus==="defend"){
+      decision.target={
+        x:Math.max(-bounds.halfX+24,Math.min(bounds.halfX-24,carrier.x+(ownGoalX-carrier.x)*0.30)),
+        y:Math.max(-bounds.halfY+22,Math.min(bounds.halfY-22,carrier.y*0.48))
+      };
+      decision.role="brain-goal-cover";
+    }else if(ervBrainAdvice.focus==="press"){
+      decision.target={
+        x:Math.max(-bounds.halfX+20,Math.min(bounds.halfX-20,carrier.x+(ball.x-carrier.x)*0.18)),
+        y:Math.max(-bounds.halfY+20,Math.min(bounds.halfY-20,carrier.y))
+      };
+      decision.role="brain-press";
+    }
+  }
   const tacticalMove=steerDirection(decision.target,mine,velocities.get(r.currentPlayerId)||{x:0,y:0});
   let learnedSupportMove=null,learnedCarrierMove=null,learnedCarrierKickMode=0;
   const policyReady=neuralPolicy?.obs_dim===42&&neuralPolicy?.deployment_gate_passed===true;
@@ -593,8 +638,6 @@ function think(r){
   // Qwen is a bounded safety reviewer, not a frame-by-frame controller.
   // A fresh high-risk warning can veto speculative neural rapid-fire, but it
   // cannot cancel an evaluated shot, safe pass, or emergency clearance.
-  const brainFresh=Boolean(ervBrainAdvice&&now-(Number(ervBrainAdvice.receivedAt)||0)<70000
-    &&Number(ervBrainAdvice.confidence)>=0.55);
   const brainHighRisk=brainFresh&&ervBrainAdvice.risk==="high";
   const evaluatedKick=["shooting","passing","bank-passing","defensive-clearance","own-goal-clear"].includes(decision.role);
   const neuralKickAllowed=!(brainHighRisk&&ownsBall&&!evaluatedKick);
@@ -846,6 +889,23 @@ app.post("/api/training/policy",async(req,res)=>{
 const brainRate = new Map();
 const brainTelemetry={lastRequestAt:null,lastRole:null,lastResult:"never",lastProviderStatus:null};
 app.get("/api/brain/status",(_req,res)=>res.json({ok:true,keyConfigured:Boolean(process.env.GROQ_API_KEY),model:process.env.GROQ_MODEL||"qwen/qwen3.8-27b",...brainTelemetry}));
+app.post("/api/brain/feedback",async(req,res)=>{
+  if(!dbReady)return res.status(503).json({ok:false,error:"database_unavailable"});
+  const body=req.body||{},sessionId=String(body.sessionId||"").slice(0,100);
+  if(!sessionId||body.eventType!=="turnover"||!body.previousOwner||!body.currentOwner
+    ||!body.mine||!body.ball||![body.mine.x,body.mine.y,body.ball.x,body.ball.y].every(Number.isFinite)
+    ||!Array.isArray(body.players)||body.players.length>8)
+    return res.status(400).json({ok:false,error:"invalid_feedback"});
+  try{
+    const payload={role:String(body.role||"unknown").slice(0,64),reason:String(body.reason||"").slice(0,180),
+      previousOwner:body.previousOwner,currentOwner:body.currentOwner,mine:body.mine,ball:body.ball,
+      ballVelocity:body.ballVelocity||{x:0,y:0},players:body.players};
+    await pool.query("INSERT INTO public.erv_brain_feedback (session_id,event_type,payload) VALUES ($1,'turnover',$2::jsonb)",
+      [sessionId,JSON.stringify(payload)]);
+    brainTelemetry.lastFeedbackAt=new Date().toISOString();
+    return res.json({ok:true,saved:true});
+  }catch(error){console.error("[ERV Brain] feedback save failed:",error.message);return res.status(500).json({ok:false,error:"feedback_save_failed"})}
+});
 app.post("/api/brain/advice", async (req,res) => {
   if (!process.env.GROQ_API_KEY) {brainTelemetry.lastResult="groq_key_missing";console.error("[ERV Brain] GROQ_API_KEY is not configured");return res.status(503).json({ok:false,enabled:false,error:"groq_key_missing"});}
   const now=Date.now(), ip=req.ip||"unknown", day=new Date(now).toISOString().slice(0,10);
@@ -868,6 +928,8 @@ app.post("/api/brain/advice", async (req,res) => {
   console.log("[ERV Brain] advice request received; role="+brainTelemetry.lastRole);
   const compact={
     role:String(body.role), reason:String(body.reason||"").slice(0,180),
+    team:body.team===1?1:body.team===2?2:0,selfId:body.selfId??null,
+    owner:body.owner?{id:body.owner.id??null,team:body.owner.team===1?1:body.owner.team===2?2:0}:null,
     teamSize:Math.max(1,Math.min(4,Number(body.teamSize)||1)),
     opponentCount:Math.max(0,Math.min(4,Number(body.opponentCount)||0)),
     mine:{x:Math.round(body.mine.x),y:Math.round(body.mine.y),
@@ -875,7 +937,7 @@ app.post("/api/brain/advice", async (req,res) => {
     ball:{x:Math.round(body.ball.x),y:Math.round(body.ball.y),
       vx:Math.round(Number(body.ballVelocity?.x)||0),vy:Math.round(Number(body.ballVelocity?.y)||0)},
     players:body.players.map(p=>({
-      team:p.team===1?1:p.team===2?2:0,
+      id:p.id??null,team:p.team===1?1:p.team===2?2:0,
       x:Math.round(Number(p.x)||0),y:Math.round(Number(p.y)||0),
       vx:Math.round(Number(p.vx)||0),vy:Math.round(Number(p.vy)||0)
     })),
@@ -886,6 +948,15 @@ app.post("/api/brain/advice", async (req,res) => {
       opponentShotThreat:Boolean(body.prediction.opponentShotThreat)
     }:{}
   };
+  let recentFeedback=[];
+  if(dbReady){
+    try{
+      const q=await pool.query("SELECT event_type,payload,created_at FROM public.erv_brain_feedback ORDER BY created_at DESC LIMIT 8");
+      recentFeedback=q.rows.map(row=>({type:row.event_type,role:row.payload?.role||"unknown",
+        reason:String(row.payload?.reason||"").slice(0,140),previousOwner:row.payload?.previousOwner?.id??null,
+        currentOwner:row.payload?.currentOwner?.id??null,createdAt:row.created_at}));
+    }catch(error){console.warn("[ERV Brain] feedback memory read failed:",error.message)}
+  }
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),7000);
   try{
     const response=await fetch("https://api.groq.com/openai/v1/chat/completions",{
@@ -894,8 +965,8 @@ app.post("/api/brain/advice", async (req,res) => {
       body:JSON.stringify({
         model:process.env.GROQ_MODEL||"qwen/qwen3.8-27b",
         messages:[
-          {role:"system",content:"You are ERV Brain, a tactical analyst for HaxBall. Analyze only the supplied compact HaxBall state. Return one compact JSON object only: focus (ball_control, pass, shoot, defend, press, support, space), risk (low, medium, high), advice (one short Spanish sentence), confidence (0 to 1). Do not use markdown or reasoning. Priorities: preserve possession; avoid dribbling directly into a defender; do not recommend a shot unless the lane is open and the aim is inside the goal mouth; prefer a safe teammate pass when its lane and receiver are clear; when defending, protect the goal side. Account for player velocity: warn about excessive momentum and counter-steering early to avoid sliding past the ball. Never invent height or unseen actions. You advise a deterministic controller and do not issue raw movement commands."},
-          {role:"user",content:"Return the tactical analysis as JSON for this HaxBall state: "+JSON.stringify(compact)}
+          {role:"system",content:"You are ERV Brain, the strategic brain for a HaxBall bot. Return one compact JSON object only: focus (ball_control, pass, shoot, defend, press, support, space), risk (low, medium, high), advice (one short Spanish sentence), confidence (0 to 1). Use recent match feedback as tactical memory: repeated turnovers mean the previous approach failed, so change the recommendation and explain a safer alternative. Preserve possession; do not dribble into defenders; shoot only with a genuinely open lane and aim inside the goal mouth; pass only when receiver and lane are clear; defend goal-side; account for momentum and brake early. Focus may guide defensive positioning only when the controller confirms an opponent has possession. Never invent height or unseen actions. You advise the local controller; do not issue raw movement commands."},
+          {role:"user",content:"Recent match feedback memory: "+JSON.stringify(recentFeedback)+"\nCurrent HaxBall state: "+JSON.stringify(compact)}
         ],
         temperature:0.1,max_tokens:500,reasoning_effort:"none"
       }),
