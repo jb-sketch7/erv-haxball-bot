@@ -1513,17 +1513,22 @@
     const vy = clamp(Number(velocity.y) || 0, -650, 650) / TICKS_PER_SECOND;
     const axis = (delta, speed) => {
       const gap = Math.abs(delta);
-      // At the target, actively cancel leftover momentum on that axis.
+      const velocity = Math.abs(speed);
+      // Cancel residual drift at the target, independently on each axis.
       if (gap < 2.5) {
-        if (Math.abs(speed) < 0.18) return 0;
+        if (velocity < 0.12) return 0;
         return speed > 0 ? -1 : 1;
       }
       const movingToward = delta * speed > 0;
-      // Brake only when nearly at the target and momentum is still significant.
-      if (movingToward && gap < 9 && Math.abs(speed) > 0.32) {
+      // Estimate stopping distance from the game's per-tick acceleration and
+      // add a small latency buffer. Braking only inside 9 units was too late
+      // at high speed and made ERV slide past the ball/target.
+      const stoppingDistance = (velocity * velocity) / (2 * PLAYER_ACCEL)
+        + velocity * 1.5 + 3.5;
+      if (movingToward && velocity > 0.18 && gap <= stoppingDistance) {
         return speed > 0 ? -1 : 1;
       }
-      // Do not brake when moving away: accelerate directly back toward target.
+      // If momentum points away from the target, accelerate toward it.
       return delta > 0 ? 1 : delta < 0 ? -1 : 0;
     };
     return { x: axis(dx, vx), y: axis(dy, vy) };
