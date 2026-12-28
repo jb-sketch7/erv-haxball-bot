@@ -1194,8 +1194,10 @@ def train_loop() -> None:
     # practice is restored separately and can never replace this baseline by itself.
     incumbent_state = copy.deepcopy(model.state_dict())
     resumed_iteration = load_training_checkpoint(model)
-    if GITHUB_TRAIN and resumed_iteration == 0:
+    if GITHUB_TRAIN and resumed_iteration == 0 and os.getenv("ERV_PRETRAIN_REPLAY", "1") == "1":
         pretrain_from_replay(model)
+    elif GITHUB_TRAIN and resumed_iteration == 0:
+        update_status(message="Starting from the approved policy; optional replay pretraining is disabled for this specialist run.")
     opponent = Policy(obs_dim).to(DEVICE)
     optimizer = torch.optim.Adam(model.parameters(), lr=LR)
 

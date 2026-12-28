@@ -32,8 +32,9 @@ class FourCornerScenarioMutator(base.ERVTacticalScenarioMutator):
     def sample(self, engine, n: int):
         ball_pos, ball_vel, player_pos, player_vel = super().sample(engine, n)
         teams = np.asarray(engine._teams)
-        if teams.ndim == 1:
-            teams = np.repeat(teams[None, :], n, axis=0)
+        teams = teams[0] if teams.ndim == 2 else teams
+        red = np.flatnonzero(teams == base.RED)
+        blue = np.flatnonzero(teams == base.BLUE)
         xh, yh = self._bounds(engine)
         xh, yh = max(xh - self.pad, 12.0), max(yh - self.pad, 12.0)
 
@@ -43,8 +44,6 @@ class FourCornerScenarioMutator(base.ERVTacticalScenarioMutator):
             if self.rng.random() > 0.58:
                 continue
 
-            red = np.flatnonzero(teams[env_i] == base.RED)
-            blue = np.flatnonzero(teams[env_i] == base.BLUE)
             if not len(red) or not len(blue):
                 continue
 

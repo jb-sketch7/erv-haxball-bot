@@ -44,6 +44,7 @@ runs:
       shell: bash
       env:
         ERV_OVERNIGHT_TRAIN: "1"
+        ERV_PRETRAIN_REPLAY: "0"
         ERV_GITHUB_TRAIN: "1"
         ERV_MAX_ITERATIONS: "0"
         ERV_STOP_AT_UTC: "2026-12-29T12:00:00+00:00"
