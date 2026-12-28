@@ -6,7 +6,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "test": "node tests/tactics-smoke.js",
+    "test": "node tests/tactics-smoke.js && node tests/gamestyle-smoke.js",
     "prestart": "npm test"
   },
   "engines": {
