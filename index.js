@@ -883,18 +883,28 @@ app.post("/api/brain/advice", async (req,res) => {
       body:JSON.stringify({
         model:process.env.GROQ_MODEL||"qwen/qwen3.8-27b",
         messages:[
-          {role:"system",content:"You are ERV Brain, a tactical analyst for HaxBall. Analyze only the supplied compact game state. Return JSON only with keys: focus (one of ball_control, pass, shoot, defend, press, support, space), risk (low, medium, high), advice (one short Spanish sentence), confidence (number 0 to 1). Do not invent unseen teammates, ball height, or actions. Prefer preserving possession when a dribble is unsafe; protect the goal when defending. This is advice for a separate deterministic controller, not direct movement commands."},
-          {role:"user",content:JSON.stringify(compact)}
+          {role:"system",content:"You are ERV Brain, a tactical analyst for HaxBall. Analyze only the supplied compact game state. The word JSON is important: output exactly one compact JSON object and nothing else, with keys focus (one of ball_control, pass, shoot, defend, press, support, space), risk (low, medium, high), advice (one short Spanish sentence), confidence (number 0 to 1). Do not include markdown, code fences, explanations, or reasoning. Do not invent unseen teammates, ball height, or actions. Prefer preserving possession when a dribble is unsafe; protect the goal when defending. This is advice for a separate deterministic controller, not direct movement commands."},
+          {role:"user",content:"Return the tactical analysis as JSON for this HaxBall state: "+JSON.stringify(compact)}
         ],
-        temperature:0.2,max_tokens:180,response_format:{type:"json_object"},reasoning_effort:"medium"
+        temperature:0.1,max_tokens:260,reasoning_effort:"low"
       }),
       signal:controller.signal
     });
     const data=await response.json().catch(()=>({}));
     brainTelemetry.lastProviderStatus=response.status;
     if(!response.ok){brainTelemetry.lastResult="groq_http_"+response.status;console.error("[ERV Brain] Groq returned HTTP",response.status,String(data?.error?.message||"").slice(0,160));return res.status(response.status===429?429:502).json({ok:false,error:"groq_request_failed",detail:String(data?.error?.message||"Provider request failed").slice(0,180)});}
-    const raw=data?.choices?.[0]?.message?.content||"{}";
-    let parsed;try{parsed=JSON.parse(raw)}catch(_){throw new Error("invalid_model_json")}
+    const raw=String(data?.choices?.[0]?.message?.content||"");
+    // Qwen may wrap JSON in whitespace or a short preamble; extract the first object.
+    const jsonText=raw.match(/\{[\s\S]*\}/)?.[0];
+    let parsed;try{parsed=JSON.parse(jsonText||"")}catch(_){
+      brainTelemetry.lastResult="invalid_model_json";
+      console.warn("[ERV Brain] Model response was not valid JSON.");
+      return res.status(502).json({ok:false,error:"invalid_model_json"});
+    }
+    if(!parsed||typeof parsed!=="object"||Array.isArray(parsed)){
+      brainTelemetry.lastResult="invalid_model_json";
+      return res.status(502).json({ok:false,error:"invalid_model_json"});
+    }
     const focuses=["ball_control","pass","shoot","defend","press","support","space"];
     const risks=["low","medium","high"];
     brainTelemetry.lastResult="success";console.log("[ERV Brain] Groq response received; model="+(process.env.GROQ_MODEL||"qwen/qwen3.8-27b"));
