@@ -476,12 +476,13 @@ async function requestErvBrain(decision,context){
  try{
   const response=await fetch("/api/brain/advice",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
    role:String(decision.role||"unknown"),reason:decision.reason,teamSize:decision.teamSize,opponentCount:decision.opponentCount,
-   mine:context.mine,ball:context.ball,ballVelocity:context.ballVelocity,players:context.players,
+   mine:context.mine,mineVelocity:context.mineVelocity,ball:context.ball,ballVelocity:context.ballVelocity,
+   players:context.players.map(p=>({id:p.id,team:p.team,x:p.pos.x,y:p.pos.y,vx:p.velocity?.x||0,vy:p.velocity?.y||0})),
    prediction:decision.prediction
   })});
   const result=await response.json().catch(()=>({}));
   if(response.ok&&result.ok&&result.advice){
-   ervBrainAdvice=result.advice;ervBrainStatus='connected';window.__ervBrainAdvice=ervBrainAdvice;
+   ervBrainAdvice={...result.advice,receivedAt:Date.now()};ervBrainStatus='connected';window.__ervBrainAdvice=ervBrainAdvice;
    try{localStorage.setItem("erv_brain_last_success_v3",String(Date.now()))}catch(_){}
    ervBrainRetryAt=0;
   }else{
@@ -535,7 +536,7 @@ function think(r){
   // (passes, support, pressing and defensive duties) remain with ERV Tactics.
   let directAction=null;
   const ownsBall=decision.owner&&String(decision.owner.id)===String(r.currentPlayerId);
-  requestErvBrain(decision,{mine,ball,ballVelocity:ballV,players:tacticalPlayers});
+  requestErvBrain(decision,{mine,mineVelocity:velocities.get(r.currentPlayerId)||{x:0,y:0},ball,ballVelocity:ballV,players:tacticalPlayers});
   const plannerEligible=false; // Temporarily disabled: approximate planner touches were destabilizing ball control.
   if(plannerEligible){
    try{
@@ -589,10 +590,19 @@ function think(r){
   const move=directAction
     ?{x:directAction.dirX,y:directAction.dirY}
     :(learnedCarrierMove||learnedSupportMove||tacticalMove);
-  const kickIntent=directAction?directAction.kick:(learnedCarrierKickMode>0?true:decision.kick);
-  // kickMode 2 is the HaxBallGym rapid-fire action: hold kick so the engine
-  // can re-arm it at the configured kick-rate; mode 1 remains a short tap.
-  const doKick=Boolean(kickIntent&&(learnedCarrierKickMode===2||now-lastKick>34));
+  // Qwen is a bounded safety reviewer, not a frame-by-frame controller.
+  // A fresh high-risk warning can veto speculative neural rapid-fire, but it
+  // cannot cancel an evaluated shot, safe pass, or emergency clearance.
+  const brainFresh=Boolean(ervBrainAdvice&&now-(Number(ervBrainAdvice.receivedAt)||0)<70000
+    &&Number(ervBrainAdvice.confidence)>=0.55);
+  const brainHighRisk=brainFresh&&ervBrainAdvice.risk==="high";
+  const evaluatedKick=["shooting","passing","bank-passing","defensive-clearance","own-goal-clear"].includes(decision.role);
+  const neuralKickAllowed=!(brainHighRisk&&ownsBall&&!evaluatedKick);
+  const kickIntent=directAction?directAction.kick:
+    (learnedCarrierKickMode>0&&neuralKickAllowed?true:decision.kick);
+  // Rapid-fire is disabled when Qwen flags an unassessed high-risk touch.
+  const doKick=Boolean(kickIntent&&(!(brainHighRisk&&ownsBall&&!evaluatedKick))
+    &&(learnedCarrierKickMode===2&&neuralKickAllowed||now-lastKick>34));
   if(doKick)lastKick=now;
   r.setKeyState(keys(move.x,move.y,doKick));
   if(mode==='learn'&&decision.owner){
@@ -860,7 +870,8 @@ app.post("/api/brain/advice", async (req,res) => {
     role:String(body.role), reason:String(body.reason||"").slice(0,180),
     teamSize:Math.max(1,Math.min(4,Number(body.teamSize)||1)),
     opponentCount:Math.max(0,Math.min(4,Number(body.opponentCount)||0)),
-    mine:{x:Math.round(body.mine.x),y:Math.round(body.mine.y)},
+    mine:{x:Math.round(body.mine.x),y:Math.round(body.mine.y),
+      vx:Math.round(Number(body.mineVelocity?.x)||0),vy:Math.round(Number(body.mineVelocity?.y)||0)},
     ball:{x:Math.round(body.ball.x),y:Math.round(body.ball.y),
       vx:Math.round(Number(body.ballVelocity?.x)||0),vy:Math.round(Number(body.ballVelocity?.y)||0)},
     players:body.players.map(p=>({
@@ -883,7 +894,7 @@ app.post("/api/brain/advice", async (req,res) => {
       body:JSON.stringify({
         model:process.env.GROQ_MODEL||"qwen/qwen3.8-27b",
         messages:[
-          {role:"system",content:"You are ERV Brain, a tactical analyst for HaxBall. Analyze only the supplied compact game state. The word JSON is important: output exactly one compact JSON object and nothing else, with keys focus (one of ball_control, pass, shoot, defend, press, support, space), risk (low, medium, high), advice (one short Spanish sentence), confidence (number 0 to 1). Do not include markdown, code fences, explanations, or reasoning. Do not invent unseen teammates, ball height, or actions. Prefer preserving possession when a dribble is unsafe; protect the goal when defending. This is advice for a separate deterministic controller, not direct movement commands."},
+          {role:"system",content:"You are ERV Brain, a tactical analyst for HaxBall. Analyze only the supplied compact HaxBall state. Return one compact JSON object only: focus (ball_control, pass, shoot, defend, press, support, space), risk (low, medium, high), advice (one short Spanish sentence), confidence (0 to 1). Do not use markdown or reasoning. Priorities: preserve possession; avoid dribbling directly into a defender; do not recommend a shot unless the lane is open and the aim is inside the goal mouth; prefer a safe teammate pass when its lane and receiver are clear; when defending, protect the goal side. Account for player velocity: warn about excessive momentum and counter-steering early to avoid sliding past the ball. Never invent height or unseen actions. You advise a deterministic controller and do not issue raw movement commands."},
           {role:"user",content:"Return the tactical analysis as JSON for this HaxBall state: "+JSON.stringify(compact)}
         ],
         temperature:0.1,max_tokens:500,reasoning_effort:"none"
