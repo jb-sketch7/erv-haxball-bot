@@ -1,0 +1,84 @@
+name: ERV overnight training segment
+description: Train one timed specialist segment and preserve its best evaluated policy and checkpoint.
+inputs:
+  stage:
+    description: Segment identifier (a, b, or c).
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+        cache: pip
+        cache-dependency-path: simulator/requirements.txt
+    - name: Install real-physics PPO engine
+      shell: bash
+      run: |
+        python -m pip install --upgrade pip
+        python -m pip install -r simulator/requirements.txt
+    - name: Prepare checkpoint branch and resume state
+      shell: bash
+      env:
+        ERV_STAGE: ${{ inputs.stage }}
+      run: |
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        if ! git ls-remote --exit-code --heads origin erv-training-checkpoints >/dev/null 2>&1; then
+          git push origin HEAD:refs/heads/erv-training-checkpoints
+        fi
+        git fetch origin refs/heads/erv-training-checkpoints
+        git worktree add -B erv-training-checkpoints "$RUNNER_TEMP/erv-checkpoints" origin/erv-training-checkpoints
+        mkdir -p simulator/checkpoints
+        if [ "$ERV_STAGE" = "a" ]; then
+          rm -f simulator/checkpoints/latest.pt
+          echo "Fresh start from the approved policy."
+        elif git cat-file -e origin/erv-training-checkpoints:simulator/checkpoints/latest.pt 2>/dev/null; then
+          git show origin/erv-training-checkpoints:simulator/checkpoints/latest.pt > simulator/checkpoints/latest.pt
+          echo "Resuming saved PPO weights from the previous segment."
+        else
+          rm -f simulator/checkpoints/latest.pt
+          echo "No resumable checkpoint; using the best gate-approved policy on this branch."
+        fi
+    - name: Run timed specialist self-play
+      shell: bash
+      env:
+        ERV_OVERNIGHT_TRAIN: "1"
+        ERV_GITHUB_TRAIN: "1"
+        ERV_MAX_ITERATIONS: "0"
+        ERV_STOP_AT_UTC: "2026-12-29T12:00:00+00:00"
+        ERV_SEGMENT_SECONDS: "20400"
+        ERV_STOP_MARGIN_SECONDS: "240"
+        ERV_SIM_ENVS: "8"
+        ERV_PPO_ROLLOUT: "64"
+        ERV_PPO_EPOCHS: "3"
+        ERV_PPO_MINIBATCHES: "4"
+        ERV_EVAL_EVERY: "1000"
+        ERV_EVAL_ENVS: "2"
+        ERV_EVAL_DECISIONS: "100"
+        ERV_CHECKPOINT_WORKTREE: ${{ runner.temp }}/erv-checkpoints
+      run: python simulator/train_overnight.py
+    - name: Save resumable checkpoint
+      if: always()
+      shell: bash
+      run: |
+        if [ -f simulator/checkpoints/latest.pt ]; then
+          git -C "$RUNNER_TEMP/erv-checkpoints" fetch origin refs/heads/erv-training-checkpoints
+          git -C "$RUNNER_TEMP/erv-checkpoints" reset --hard FETCH_HEAD
+          mkdir -p "$RUNNER_TEMP/erv-checkpoints/simulator/checkpoints"
+          cp simulator/checkpoints/latest.pt "$RUNNER_TEMP/erv-checkpoints/simulator/checkpoints/latest.pt"
+          git -C "$RUNNER_TEMP/erv-checkpoints" add -A simulator/checkpoints/latest.pt
+          if ! git -C "$RUNNER_TEMP/erv-checkpoints" diff --cached --quiet; then
+            git -C "$RUNNER_TEMP/erv-checkpoints" commit -m "Save ERV overnight specialist checkpoint ${{ inputs.stage }}"
+            git -C "$RUNNER_TEMP/erv-checkpoints" push origin HEAD:refs/heads/erv-training-checkpoints
+          fi
+        fi
+    - name: Save passing candidate on the overnight branch
+      if: always()
+      shell: bash
+      run: |
+        git add public/erv-policy.json
+        if ! git diff --cached --quiet; then
+          git commit -m "Save best gate-approved ERV overnight candidate ${{ inputs.stage }}"
+          git push origin HEAD:"$GITHUB_REF_NAME"
+        fi
