@@ -1,4 +1,4 @@
-name: ERV overnight specialist curriculum to 09:00 Argentina
+name: "ERV overnight specialist curriculum to 09:00 Argentina"
 
 on:
   workflow_dispatch:
