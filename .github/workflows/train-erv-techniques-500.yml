@@ -1,0 +1,71 @@
+name: ERV focused wall techniques - 500 iterations
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: erv-focused-wall-techniques
+  cancel-in-progress: false
+
+jobs:
+  train-techniques:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout ERV
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: simulator/requirements.txt
+
+      - name: Install HaxBall real-physics engine and PPO dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r simulator/requirements.txt
+
+      - name: Download and validate approved live ERV policy
+        run: |
+          curl --fail --silent --show-error https://erv-haxball-bot.onrender.com/api/training/policy -o simulator/live-policy.json
+          python - <<'PY'
+          import json
+          p=json.load(open("simulator/live-policy.json"))
+          assert p.get("obs_dim")==42 and p.get("obs_type")=="shared-nearest"
+          assert p.get("deployment_gate_passed") is True
+          print("Approved starting policy:", p.get("name"))
+          PY
+
+      - name: Run exactly 500 focused technique iterations
+        env:
+          ERV_GITHUB_TRAIN: "1"
+          ERV_MAX_ITERATIONS: "500"
+          ERV_SIM_ENVS: "8"
+          ERV_PPO_ROLLOUT: "64"
+          ERV_PPO_EPOCHS: "3"
+          ERV_PPO_MINIBATCHES: "4"
+          ERV_EVAL_EVERY: "100"
+          ERV_EVAL_ENVS: "2"
+          ERV_EVAL_DECISIONS: "100"
+          ERV_LIVE_POLICY_PATH: simulator/live-policy.json
+        run: |
+          cd simulator
+          python train_techniques.py
+
+      - name: Upload technique candidate and training checkpoint
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: erv-focused-techniques-500
+          path: |
+            artifacts/erv-technique-candidate.json
+            simulator/checkpoints/latest.pt
+          if-no-files-found: warn
+          retention-days: 30
