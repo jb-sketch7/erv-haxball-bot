@@ -583,8 +583,7 @@ function think(r){
   }
   // A gate-approved HaxBallGym policy may control carrier movement and kick mode.\n  // ERV Tactics remains responsible for passing, shot selection and defensive coverage.
   neuralLastAction={dx:0,dy:0,kick:false,valid:false};
-  const brainFresh=Boolean(ervBrainAdvice&&now-(Number(ervBrainAdvice.receivedAt)||0)<22000
-    &&Number(ervBrainAdvice.confidence)>=0.70);
+  const brainFresh=false; // Qwen queda en modo observador hasta validar su impacto en partidas reales.
   // Qwen can choose between two validated defensive shapes; it cannot invent
   // a shot, pass target, or raw movement vector.
   if(brainFresh&&!ownsBall&&decision.owner&&decision.owner.team!==team){
