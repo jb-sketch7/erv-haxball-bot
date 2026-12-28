@@ -147,3 +147,5 @@ jobs:
               git -C "$CHECKPOINT_WORKTREE" push origin HEAD:refs/heads/erv-training-checkpoints
             fi
           fi
+
+# 2026-12-28: retrain from the approved incumbent with the bundled K.I.K.O. replay; live GameStyles remain runtime tactical overlays.
