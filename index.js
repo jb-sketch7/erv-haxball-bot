@@ -886,7 +886,7 @@ app.post("/api/brain/advice", async (req,res) => {
           {role:"system",content:"You are ERV Brain, a tactical analyst for HaxBall. Analyze only the supplied compact game state. The word JSON is important: output exactly one compact JSON object and nothing else, with keys focus (one of ball_control, pass, shoot, defend, press, support, space), risk (low, medium, high), advice (one short Spanish sentence), confidence (number 0 to 1). Do not include markdown, code fences, explanations, or reasoning. Do not invent unseen teammates, ball height, or actions. Prefer preserving possession when a dribble is unsafe; protect the goal when defending. This is advice for a separate deterministic controller, not direct movement commands."},
           {role:"user",content:"Return the tactical analysis as JSON for this HaxBall state: "+JSON.stringify(compact)}
         ],
-        temperature:0.1,max_tokens:260,reasoning_effort:"low"
+        temperature:0.1,max_tokens:500,reasoning_effort:"none"
       }),
       signal:controller.signal
     });
