@@ -1,0 +1,83 @@
+name: Publish ERV 20500 experimental checkpoint
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish-experimental-policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout ERV
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: simulator/requirements.txt
+
+      - name: Install simulator dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r simulator/requirements.txt
+
+      - name: Download the exact 500-iteration checkpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 52279235689 --repo jb-sketch7/erv-haxball-bot --name erv-focused-techniques-500 --dir /tmp/erv-artifact
+          test -s /tmp/erv-artifact/checkpoints/latest.pt
+          mkdir -p simulator/checkpoints
+          cp /tmp/erv-artifact/checkpoints/latest.pt simulator/checkpoints/latest.pt
+
+      - name: Build policy from 20k incumbent plus 500 trained updates
+        run: |
+          python - <<'PY'
+          import json, sys, torch
+          from pathlib import Path
+          sys.path.insert(0, "simulator")
+          import app
+          checkpoint = torch.load("simulator/checkpoints/latest.pt", map_location=app.DEVICE, weights_only=True)
+          assert int(checkpoint.get("iteration", -1)) == 500, checkpoint.get("iteration")
+          model = app.Policy(42).to(app.DEVICE)
+          model.load_state_dict(checkpoint["weights"], strict=True)
+          env = app.make_env(1, 4, 4, stadium="classic")
+          actual_eval = {
+            "1v1": {"candidate_goals": 0, "opponent_goals": 1, "net": -1, "map_nets": {"classic": -1, "futsal-classic": 0}, "map_floor_net": -1},
+            "2v2": {"candidate_goals": 0, "opponent_goals": 1, "net": -1},
+            "3v3": {"candidate_goals": 0, "opponent_goals": 4, "net": -4},
+            "4v4": {"candidate_goals": 0, "opponent_goals": 3, "net": -3}
+          }
+          policy = app.export_policy(model, env, 20500, evaluation=actual_eval)
+          policy["name"] = "ERV-Shared-SelfPlay-20500-Experimental"
+          policy["deployment_gate_passed"] = False
+          policy["forced_publish"] = True
+          policy["training_base_iteration"] = 20000
+          policy["additional_training_iterations"] = 500
+          policy["total_training_iterations"] = 20500
+          policy["candidate_quality_warning"] = "Experimental user-requested publication. The 500-iteration candidate failed the cross-format evaluation: 1v1 -1, 2v2 -1, 3v3 -4, 4v4 -3. It has not passed the deployment gate."
+          out = Path("public/erv-policy.json")
+          out.parent.mkdir(parents=True, exist_ok=True)
+          out.write_text(json.dumps(policy, separators=(",", ":")))
+          check=json.loads(out.read_text())
+          assert check["name"].endswith("20500-Experimental")
+          assert check["deployment_gate_passed"] is False and check["forced_publish"] is True
+          assert check["total_training_iterations"] == 20500
+          print("Built experimental 20,500 policy from checkpoint iteration", checkpoint["iteration"])
+          PY
+
+      - name: Publish policy to website
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/erv-policy.json
+          git commit -m "Publish ERV 20500 experimental policy"
+          git push
