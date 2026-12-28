@@ -2,6 +2,9 @@ name: ERV focused wall techniques - 500 iterations
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - "simulator/TECHNIQUE_TRAIN_TRIGGER.txt"
 
 permissions:
   contents: read
@@ -65,7 +68,7 @@ jobs:
         with:
           name: erv-focused-techniques-500
           path: |
-            artifacts/erv-technique-candidate.json
+            simulator/artifacts/erv-technique-candidate.json
             simulator/checkpoints/latest.pt
           if-no-files-found: warn
           retention-days: 30
