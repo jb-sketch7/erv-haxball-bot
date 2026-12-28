@@ -471,7 +471,7 @@ let ervBrainLastRequest=0,ervBrainAdvice=null,ervBrainBusy=false,ervBrainStatus=
 async function requestErvBrain(decision,context){
  const now=Date.now();
  let sharedLast=0;try{sharedLast=Number(localStorage.getItem("erv_brain_last_success_v3")||0)}catch(_){}
- if(ervBrainBusy||now<ervBrainRetryAt||now-ervBrainLastRequest<60000||now-sharedLast<60000)return;
+ if(ervBrainBusy||now<ervBrainRetryAt||now-ervBrainLastRequest<15000||now-sharedLast<60000)return;
  ervBrainBusy=true;ervBrainLastRequest=now;ervBrainStatus='requesting';window.__ervBrainStatus=ervBrainStatus;
  try{
   const response=await fetch("/api/brain/advice",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
