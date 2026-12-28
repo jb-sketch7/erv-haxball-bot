@@ -2,6 +2,9 @@ name: Publish ERV 20500 experimental checkpoint
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - "simulator/PUBLISH_20500_TRIGGER.txt"
 
 permissions:
   contents: write
