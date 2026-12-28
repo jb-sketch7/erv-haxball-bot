@@ -1245,9 +1245,15 @@ def train_loop() -> None:
         teams = env.engine._teams.reshape(-1)
         red_idx = np.flatnonzero(teams == RED)
         blue_idx = np.flatnonzero(teams == BLUE)
-        red_t = torch.as_tensor(red_idx, dtype=torch.long)
-        blue_t = torch.as_tensor(blue_idx, dtype=torch.long)
-        batch_players = len(red_idx)
+        # Alternate the trainable side each iteration so both RED and BLUE
+        # supply on-policy PPO samples; the observation encoder is team-relative.
+        train_red = (iteration % 2) == 1
+        train_idx = red_idx if train_red else blue_idx
+        opponent_idx = blue_idx if train_red else red_idx
+        train_t = torch.as_tensor(train_idx, dtype=torch.long)
+        opponent_t = torch.as_tensor(opponent_idx, dtype=torch.long)
+        training_side = "RED" if train_red else "BLUE"
+        batch_players = len(train_idx)
 
         update_status(
             iteration=iteration,
@@ -1255,7 +1261,7 @@ def train_loop() -> None:
             format=f"{n_red}v{n_blue}",
             skill_scores=dict(skill_tracker.scores),
             weakest_skill=weakest_skill,
-            message=f"{n_red}v{n_blue} self-play · map: {stadium} · focus: {focus_name} · weakest skill: {weakest_skill}",
+            message=f"{n_red}v{n_blue} self-play · training side: {training_side} · map: {stadium} · focus: {focus_name} · weakest skill: {weakest_skill}",
         )
 
         opponent.load_state_dict(
@@ -1278,19 +1284,19 @@ def train_loop() -> None:
             flat = obs.reshape(N_ENVS * n_players, obs_dim)
             tensor_obs = torch.as_tensor(flat, dtype=torch.float32, device=DEVICE)
             with torch.no_grad():
-                bins, logp, value = model.act(tensor_obs[red_t])
-                opponent_bins = opponent.act(tensor_obs[blue_t])[0]
-            S["obs"][t] = tensor_obs[red_t].cpu()
+                bins, logp, value = model.act(tensor_obs[train_t])
+                opponent_bins = opponent.act(tensor_obs[opponent_t])[0]
+            S["obs"][t] = tensor_obs[train_t].cpu()
             S["bins"][t] = bins.cpu()
             S["logp"][t] = logp.cpu()
             S["value"][t] = value.cpu()
 
             acts = np.zeros((N_ENVS * n_players, 3), dtype=np.int64)
-            acts[red_idx] = bins.cpu().numpy()
-            acts[blue_idx] = opponent_bins.cpu().numpy()
+            acts[train_idx] = bins.cpu().numpy()
+            acts[opponent_idx] = opponent_bins.cpu().numpy()
             obs, rewards, terminated, truncated = env.step(acts.reshape(N_ENVS, n_players, 3))
-            S["reward"][t] = torch.as_tensor(rewards.reshape(-1)[red_idx], dtype=torch.float32)
-            dones = np.repeat((terminated | truncated).astype(np.float32), n_players)[red_idx]
+            S["reward"][t] = torch.as_tensor(rewards.reshape(-1)[train_idx], dtype=torch.float32)
+            dones = np.repeat((terminated | truncated).astype(np.float32), n_players)[train_idx]
             S["done"][t] = torch.as_tensor(dones, dtype=torch.float32)
 
         if stop_event.is_set():
@@ -1298,7 +1304,7 @@ def train_loop() -> None:
 
         with torch.no_grad():
             flat = obs.reshape(N_ENVS * n_players, obs_dim)
-            last_value = model(torch.as_tensor(flat, dtype=torch.float32)[red_t])[3].cpu()
+            last_value = model(torch.as_tensor(flat, dtype=torch.float32)[train_t])[3].cpu()
 
         advantages = torch.zeros_like(S["reward"])
         last = torch.zeros(batch_players)
