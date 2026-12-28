@@ -893,25 +893,52 @@ app.post("/api/brain/advice", async (req,res) => {
     const data=await response.json().catch(()=>({}));
     brainTelemetry.lastProviderStatus=response.status;
     if(!response.ok){brainTelemetry.lastResult="groq_http_"+response.status;console.error("[ERV Brain] Groq returned HTTP",response.status,String(data?.error?.message||"").slice(0,160));return res.status(response.status===429?429:502).json({ok:false,error:"groq_request_failed",detail:String(data?.error?.message||"Provider request failed").slice(0,180)});}
-    const raw=String(data?.choices?.[0]?.message?.content||"");
-    // Qwen may wrap JSON in whitespace or a short preamble; extract the first object.
-    const jsonText=raw.match(/\{[\s\S]*\}/)?.[0];
-    let parsed;try{parsed=JSON.parse(jsonText||"")}catch(_){
-      brainTelemetry.lastResult="invalid_model_json";
-      console.warn("[ERV Brain] Model response was not valid JSON.");
-      return res.status(502).json({ok:false,error:"invalid_model_json"});
+    const message=data?.choices?.[0]?.message||{};
+    const raw=String(message.content??"").trim();
+    // Qwen can return either strict JSON or ordinary text despite being asked
+    // for JSON. Accept both formats so a valid tactical answer is not discarded.
+    let parsed=null;
+    const candidates=[];
+    if(raw){
+      candidates.push(raw.replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/,"").trim());
+      const first=raw.indexOf("{"),last=raw.lastIndexOf("}");
+      if(first>=0&&last>first)candidates.push(raw.slice(first,last+1));
     }
-    if(!parsed||typeof parsed!=="object"||Array.isArray(parsed)){
-      brainTelemetry.lastResult="invalid_model_json";
-      return res.status(502).json({ok:false,error:"invalid_model_json"});
+    for(const candidate of candidates){
+      try{
+        const value=JSON.parse(candidate);
+        if(value&&typeof value==="object"&&!Array.isArray(value)){parsed=value;break;}
+      }catch(_){}
+    }
+    const plain=raw.replace(/^```[a-z]*\s*/i,"").replace(/\s*```$/,"")
+      .replace(/^\s*(?:analysis|respuesta|json)\s*:\s*/i,"")
+      .replace(/\s+/g," ").trim();
+    if(!parsed&&plain){
+      const text=plain.slice(0,220);
+      const lower=text.toLowerCase();
+      const focus=/(dispar|shoot|remat|arco|gol)/.test(lower)?"shoot"
+        :/(pase|pasar|companer|compañer|teammate)/.test(lower)?"pass"
+        :/(defend|defens|cubri|cubrir|porter|goal)/.test(lower)?"defend"
+        :/(presion|press|presiona)/.test(lower)?"press"
+        :/(espacio|space|desmarq|apoyo|support)/.test(lower)?"support":"ball_control";
+      const risk=/(arriesgad|riesgo alto|high risk)/.test(lower)?"high"
+        :/(segur|conserv|bajo riesgo|low risk)/.test(lower)?"low":"medium";
+      parsed={focus,risk,advice:text,confidence:0.55};
+    }
+    if(!parsed){
+      brainTelemetry.lastResult="empty_model_response";
+      console.warn("[ERV Brain] Empty or unusable model response; finish_reason="+String(data?.choices?.[0]?.finish_reason||"unknown"));
+      return res.status(502).json({ok:false,error:"empty_model_response"});
     }
     const focuses=["ball_control","pass","shoot","defend","press","support","space"];
     const risks=["low","medium","high"];
-    brainTelemetry.lastResult="success";console.log("[ERV Brain] Groq response received; model="+(process.env.GROQ_MODEL||"qwen/qwen3.8-27b"));
+    const adviceText=String(parsed.advice||"Mantener la decisión táctica actual.").replace(/\s+/g," ").trim().slice(0,220);
+    brainTelemetry.lastResult="success";
+    console.log("[ERV Brain] Groq response received; model="+(process.env.GROQ_MODEL||"qwen/qwen3.8-27b")+"; format="+(candidates.length&&parsed.advice?"json_or_text":"normalized"));
     res.json({ok:true,model:process.env.GROQ_MODEL||"qwen/qwen3.8-27b",
       advice:{focus:focuses.includes(parsed.focus)?parsed.focus:"ball_control",
       risk:risks.includes(parsed.risk)?parsed.risk:"medium",
-      advice:String(parsed.advice||"Mantener la decisión táctica actual.").slice(0,220),
+      advice:adviceText||"Mantener la decisión táctica actual.",
       confidence:Math.max(0,Math.min(1,Number(parsed.confidence)||0))}});
   }catch(error){
     brainTelemetry.lastResult=error.name==="AbortError"?"groq_timeout":"brain_unavailable";
