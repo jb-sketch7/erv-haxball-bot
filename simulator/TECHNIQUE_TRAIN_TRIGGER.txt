@@ -1,1 +1,1 @@
-Start the dedicated 500-iteration wall-technique training workflow.
+Start the dedicated 500-iteration wall-technique training workflow. Trigger refresh.
