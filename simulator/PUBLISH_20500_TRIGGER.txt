@@ -1,0 +1,1 @@
+Publish the exact 500-update checkpoint on top of the 20,000 incumbent as an explicitly experimental 20,500 policy.
