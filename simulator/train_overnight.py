@@ -276,7 +276,13 @@ class UnmarkedLaneReward:
             idx = own_dist.argmin(axis=1)
             gap = own_dist[rows, idx]
 
-            goal = state.goal_center(attacked=True)[rows, idx]
+            goal_field = np.asarray(state.goal_center(attacked=True))
+            if goal_field.ndim == 3 and goal_field.shape[1] > 1:
+                goal = goal_field[rows, idx]
+            elif goal_field.ndim == 3:
+                goal = goal_field[:, 0, :]
+            else:
+                goal = goal_field.reshape(n, 2)
             to_goal = goal - state.ball_pos
             goal_gap = np.linalg.norm(to_goal, axis=-1)
             direction = to_goal / np.maximum(goal_gap[:, None], 1e-6)
@@ -297,7 +303,13 @@ class UnmarkedLaneReward:
             )
             rival_gap = np.min(np.where(opp, distances, np.inf), axis=1)
             open_space = np.clip((rival_gap - 42.0) / 125.0, 0.0, 1.0)
-            old_goal = prev.goal_center(attacked=True)[rows, idx]
+            old_goal_field = np.asarray(prev.goal_center(attacked=True))
+            if old_goal_field.ndim == 3 and old_goal_field.shape[1] > 1:
+                old_goal = old_goal_field[rows, idx]
+            elif old_goal_field.ndim == 3:
+                old_goal = old_goal_field[:, 0, :]
+            else:
+                old_goal = old_goal_field.reshape(n, 2)
             old_goal_gap = np.linalg.norm(old_goal - prev.ball_pos, axis=-1)
             progress = np.clip((old_goal_gap - goal_gap) / 42.0, -0.15, 0.15)
 
