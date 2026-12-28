@@ -41,6 +41,16 @@ async function initDatabase() {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS public.erv_brain_feedback (
+      id BIGSERIAL PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      payload JSONB NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  await pool.query("CREATE INDEX IF NOT EXISTS erv_brain_feedback_recent_idx ON public.erv_brain_feedback (created_at DESC)");
   dbReady = true;
   console.log("ERV training database ready");
 }
@@ -468,16 +478,17 @@ const patternMemory=window.ERVPatternMemory?window.ERVPatternMemory.create(item=
 
 // Qwen/Groq strategic review: asynchronous and never blocks the physics loop.
 let ervBrainLastRequest=0,ervBrainAdvice=null,ervBrainBusy=false,ervBrainStatus='waiting',ervBrainRetryAt=0;
+let lastBrainOwner=null,lastBrainFeedbackAt=0;
 async function requestErvBrain(decision,context){
  const now=Date.now();
- let sharedLast=0;try{sharedLast=Number(localStorage.getItem("erv_brain_last_success_v3")||0)}catch(_){}
- if(ervBrainBusy||now<ervBrainRetryAt||now-ervBrainLastRequest<15000||now-sharedLast<60000)return;
+ if(ervBrainBusy||now<ervBrainRetryAt||now-ervBrainLastRequest<12000)return;
  ervBrainBusy=true;ervBrainLastRequest=now;ervBrainStatus='requesting';window.__ervBrainStatus=ervBrainStatus;
  try{
   const response=await fetch("/api/brain/advice",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
    role:String(decision.role||"unknown"),reason:decision.reason,teamSize:decision.teamSize,opponentCount:decision.opponentCount,
    mine:context.mine,mineVelocity:context.mineVelocity,ball:context.ball,ballVelocity:context.ballVelocity,
    players:context.players.map(p=>({id:p.id,team:p.team,x:p.pos.x,y:p.pos.y,vx:p.velocity?.x||0,vy:p.velocity?.y||0})),
+   owner:decision.owner?{id:decision.owner.id,team:decision.owner.team}:null,
    prediction:decision.prediction
   })});
   const result=await response.json().catch(()=>({}));
@@ -537,6 +548,17 @@ function think(r){
   let directAction=null;
   const ownsBall=decision.owner&&String(decision.owner.id)===String(r.currentPlayerId);
   requestErvBrain(decision,{mine,mineVelocity:velocities.get(r.currentPlayerId)||{x:0,y:0},ball,ballVelocity:ballV,players:tacticalPlayers});
+  const currentOwner=decision.owner?{id:decision.owner.id,team:decision.owner.team}:null;
+  if(lastBrainOwner&&currentOwner&&String(lastBrainOwner.id)!==String(currentOwner.id)
+    &&lastBrainOwner.team===team&&currentOwner.team!==team&&now-lastBrainFeedbackAt>1800){
+    lastBrainFeedbackAt=now;
+    fetch("/api/brain/feedback",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({sessionId:browserSessionId,eventType:"turnover",previousOwner:lastBrainOwner,
+        currentOwner,role:decision.role,reason:decision.reason,mine,ball,ballVelocity:ballV,
+        players:tacticalPlayers.slice(0,8).map(p=>({id:p.id,team:p.team,x:p.pos.x,y:p.pos.y,vx:p.velocity.x,vy:p.velocity.y}))})})
+      .catch(error=>console.debug("ERV brain feedback:",error?.message||error));
+  }
+  if(currentOwner)lastBrainOwner=currentOwner;
   const plannerEligible=false; // Temporarily disabled: approximate planner touches were destabilizing ball control.
   if(plannerEligible){
    try{
