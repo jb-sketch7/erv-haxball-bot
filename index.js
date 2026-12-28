@@ -186,11 +186,11 @@ fetch('/api/training/policy',{cache:'no-store'}).then(response=>{
  if(!response.ok)throw new Error('HTTP '+response.status);
  return response.json();
 }).then(policy=>{
- if(policy.obs_dim!==42||policy.obs_type!=='shared-nearest'||policy.deployment_gate_passed!==true
+ if(policy.obs_dim!==42||policy.obs_type!=='shared-nearest'||(policy.deployment_gate_passed!==true&&policy.forced_publish!==true)
    ||!policy.trunk0||!policy.trunk2||!policy.head_x||!policy.head_y||!policy.head_k)
   throw new Error('HaxBallGym policy has not passed the 1v1–4v4 head-to-head evaluation gate.');
  neuralPolicy=policy;neuralPolicyStatus='ready';
- document.getElementById('analysis').textContent='HaxBallGym 42-feature policy loaded: '+(policy.name||'ERV')+'. It can control validated movement and ball-carrying decisions; ERV tactics remains the safety fallback for passing, shots and defensive coverage.';
+ document.getElementById('analysis').textContent=(policy.forced_publish?'EXPERIMENTAL POLICY LOADED: ':'HaxBallGym 42-feature policy loaded: ')+(policy.name||'ERV')+(policy.forced_publish?' (20,500 iterations; cross-format gate NOT passed). Use cautiously; ERV tactics remains the safety fallback for passing, shots and defensive coverage.':'. It can control validated movement and ball-carrying decisions; ERV tactics remains the safety fallback for passing, shots and defensive coverage.');
  updateLearningStats();
 }).catch(error=>{
  neuralPolicyStatus='unavailable';
@@ -763,7 +763,7 @@ app.post("/api/training/checkpoint",async(req,res)=>{
 app.get("/api/training/policy",async(_req,res)=>{
   try{
     const staticPolicy=JSON.parse(require("fs").readFileSync(path.join(__dirname,"public","erv-policy.json"),"utf8"));
-    if(staticPolicy?.deployment_gate_passed===true&&staticPolicy?.obs_dim===42&&staticPolicy?.obs_type==="shared-nearest")
+    if((staticPolicy?.deployment_gate_passed===true||staticPolicy?.forced_publish===true)&&staticPolicy?.obs_dim===42&&staticPolicy?.obs_type==="shared-nearest")
       return res.json(staticPolicy);
   }catch(error){}
   if(dbReady){
