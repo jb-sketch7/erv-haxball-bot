@@ -466,27 +466,35 @@ function runGoalCelebration(r,team,mine,players,now){
 }
 const patternMemory=window.ERVPatternMemory?window.ERVPatternMemory.create(item=>saveExample(item)):null;
 
-// The AI runs asynchronously at a low frequency. It can annotate strategy,
-// but it cannot override the real-time physics controller or train in-match.
-let ervBrainLastRequest=0,ervBrainAdvice=null,ervBrainBusy=false,ervBrainStatus='waiting';
+// Qwen/Groq strategic review: asynchronous and never blocks the physics loop.
+let ervBrainLastRequest=0,ervBrainAdvice=null,ervBrainBusy=false,ervBrainStatus='waiting',ervBrainRetryAt=0;
 async function requestErvBrain(decision,context){
  const now=Date.now();
- let sharedLast=0;try{sharedLast=Number(localStorage.getItem("erv_brain_last_request_v2")||0)}catch(_){}
- if(ervBrainBusy||now-ervBrainLastRequest<900000||now-sharedLast<900000)return;
- ervBrainBusy=true;ervBrainLastRequest=now;
- try{localStorage.setItem("erv_brain_last_request_v2",String(now))}catch(_){}
+ let sharedLast=0;try{sharedLast=Number(localStorage.getItem("erv_brain_last_success_v3")||0)}catch(_){}
+ if(ervBrainBusy||now<ervBrainRetryAt||now-ervBrainLastRequest<60000||now-sharedLast<60000)return;
+ ervBrainBusy=true;ervBrainLastRequest=now;ervBrainStatus='requesting';window.__ervBrainStatus=ervBrainStatus;
  try{
   const response=await fetch("/api/brain/advice",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
-   role:decision.role,reason:decision.reason,teamSize:decision.teamSize,opponentCount:decision.opponentCount,
+   role:String(decision.role||"unknown"),reason:decision.reason,teamSize:decision.teamSize,opponentCount:decision.opponentCount,
    mine:context.mine,ball:context.ball,ballVelocity:context.ballVelocity,players:context.players,
    prediction:decision.prediction
   })});
   const result=await response.json().catch(()=>({}));
-  if(result.ok&&result.advice){ervBrainAdvice=result.advice;ervBrainStatus='connected';window.__ervBrainAdvice=ervBrainAdvice;}
-  else if(result.error==='groq_key_missing')ervBrainStatus='API key missing in Render';
-  else ervBrainStatus=result.error||'temporarily unavailable';
- }catch(error){console.debug("ERV Brain advice unavailable:",error?.message||error)}
- finally{ervBrainBusy=false}
+  if(response.ok&&result.ok&&result.advice){
+   ervBrainAdvice=result.advice;ervBrainStatus='connected';window.__ervBrainAdvice=ervBrainAdvice;
+   try{localStorage.setItem("erv_brain_last_success_v3",String(Date.now()))}catch(_){}
+   ervBrainRetryAt=0;
+  }else{
+   ervBrainStatus=result.error||('http_'+response.status);
+   ervBrainRetryAt=Date.now()+15000;
+   console.warn("ERV Brain request rejected:",response.status,ervBrainStatus,result.detail||"");
+  }
+ }catch(error){
+  ervBrainStatus='network_error';ervBrainRetryAt=Date.now()+15000;
+  console.warn("ERV Brain network error:",error?.message||error);
+ }finally{
+  window.__ervBrainStatus=ervBrainStatus;ervBrainBusy=false;
+ }
 }
 function think(r){
  ticks++;
@@ -826,21 +834,28 @@ app.post("/api/training/policy",async(req,res)=>{
 // ERV Brain: asynchronous strategic review through Groq. Never called from the
 // physics tick itself; live movement remains deterministic and latency-safe.
 const brainRate = new Map();
+const brainTelemetry={lastRequestAt:null,lastRole:null,lastResult:"never",lastProviderStatus:null};
+app.get("/api/brain/status",(_req,res)=>res.json({ok:true,keyConfigured:Boolean(process.env.GROQ_API_KEY),model:process.env.GROQ_MODEL||"qwen/qwen3.8-27b",...brainTelemetry}));
 app.post("/api/brain/advice", async (req,res) => {
-  if (!process.env.GROQ_API_KEY) return res.status(503).json({ok:false,enabled:false,error:"groq_key_missing"});
+  if (!process.env.GROQ_API_KEY) {brainTelemetry.lastResult="groq_key_missing";console.error("[ERV Brain] GROQ_API_KEY is not configured");return res.status(503).json({ok:false,enabled:false,error:"groq_key_missing"});}
   const now=Date.now(), ip=req.ip||"unknown", day=new Date(now).toISOString().slice(0,10);
   const slot=brainRate.get(ip)||{minuteStart:now,minuteCount:0,day,dayCount:0};
   if(now-slot.minuteStart>60000){slot.minuteStart=now;slot.minuteCount=0}
   if(slot.day!==day){slot.day=day;slot.dayCount=0}
   slot.minuteCount++;slot.dayCount++;brainRate.set(ip,slot);
   // Stay below Groq's documented Free-plan Qwen quota (100 requests/day, 10/min).
-  if(slot.minuteCount>8||slot.dayCount>90)return res.status(429).json({ok:false,error:"free_quota_guard"});
+  if(slot.minuteCount>8||slot.dayCount>90){brainTelemetry.lastResult="free_quota_guard";return res.status(429).json({ok:false,error:"free_quota_guard"});}
   const body=req.body||{};
-  const allowedRoles=["shooting","passing","bank-passing","danger-pass","dribbling","self-pass","wall-self-pass","feint-fake","feint-exit","support-run","supporting","receiving-pass","goal-cover","pressing","carrier-shadow","ball-winning-press","covering-lane","direct-ball-press","1v1-controlled-press","1v1-active-press","1v1-shot-lane","defensive-clearance"];
-  if(!allowedRoles.includes(String(body.role||"")) || !body.ball || !body.mine
+  // Accept any bounded tactical role emitted by the live planner. A rigid
+  // allow-list silently rejected valid/new ERV roles before Groq was reached.
+  if(!String(body.role||"").trim() || String(body.role).length>64 || !body.ball || !body.mine
     || ![body.ball.x,body.ball.y,body.mine.x,body.mine.y].every(Number.isFinite)
     || !Array.isArray(body.players) || body.players.length>12)
     return res.status(400).json({ok:false,error:"invalid_snapshot"});
+  brainTelemetry.lastRequestAt=new Date(now).toISOString();
+  brainTelemetry.lastRole=String(body.role).slice(0,64);
+  brainTelemetry.lastResult="request_received";
+  console.log("[ERV Brain] advice request received; role="+brainTelemetry.lastRole);
   const compact={
     role:String(body.role), reason:String(body.reason||"").slice(0,180),
     teamSize:Math.max(1,Math.min(4,Number(body.teamSize)||1)),
@@ -876,17 +891,21 @@ app.post("/api/brain/advice", async (req,res) => {
       signal:controller.signal
     });
     const data=await response.json().catch(()=>({}));
-    if(!response.ok)return res.status(response.status===429?429:502).json({ok:false,error:"groq_request_failed",detail:String(data?.error?.message||"Provider request failed").slice(0,180)});
+    brainTelemetry.lastProviderStatus=response.status;
+    if(!response.ok){brainTelemetry.lastResult="groq_http_"+response.status;console.error("[ERV Brain] Groq returned HTTP",response.status,String(data?.error?.message||"").slice(0,160));return res.status(response.status===429?429:502).json({ok:false,error:"groq_request_failed",detail:String(data?.error?.message||"Provider request failed").slice(0,180)});}
     const raw=data?.choices?.[0]?.message?.content||"{}";
     let parsed;try{parsed=JSON.parse(raw)}catch(_){throw new Error("invalid_model_json")}
     const focuses=["ball_control","pass","shoot","defend","press","support","space"];
     const risks=["low","medium","high"];
+    brainTelemetry.lastResult="success";console.log("[ERV Brain] Groq response received; model="+(process.env.GROQ_MODEL||"qwen/qwen3.8-27b"));
     res.json({ok:true,model:process.env.GROQ_MODEL||"qwen/qwen3.8-27b",
       advice:{focus:focuses.includes(parsed.focus)?parsed.focus:"ball_control",
       risk:risks.includes(parsed.risk)?parsed.risk:"medium",
       advice:String(parsed.advice||"Mantener la decisión táctica actual.").slice(0,220),
       confidence:Math.max(0,Math.min(1,Number(parsed.confidence)||0))}});
   }catch(error){
+    brainTelemetry.lastResult=error.name==="AbortError"?"groq_timeout":"brain_unavailable";
+    console.error("[ERV Brain] Provider call failed:",brainTelemetry.lastResult);
     res.status(502).json({ok:false,error:error.name==="AbortError"?"groq_timeout":"brain_unavailable"});
   }finally{clearTimeout(timer)}
 });
