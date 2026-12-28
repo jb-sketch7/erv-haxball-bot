@@ -582,6 +582,28 @@ function think(r){
   }
   // A gate-approved HaxBallGym policy may control carrier movement and kick mode.\n  // ERV Tactics remains responsible for passing, shot selection and defensive coverage.
   neuralLastAction={dx:0,dy:0,kick:false,valid:false};
+  const brainFresh=Boolean(ervBrainAdvice&&now-(Number(ervBrainAdvice.receivedAt)||0)<22000
+    &&Number(ervBrainAdvice.confidence)>=0.70);
+  // Qwen can choose between two validated defensive shapes; it cannot invent
+  // a shot, pass target, or raw movement vector.
+  if(brainFresh&&!ownsBall&&decision.owner&&decision.owner.team!==team){
+    const bounds=readFieldBounds(r);
+    const ownGoalX=team===1?-bounds.halfX:bounds.halfX;
+    const carrier=decision.owner.future||decision.owner.pos||ball;
+    if(ervBrainAdvice.focus==="defend"){
+      decision.target={
+        x:Math.max(-bounds.halfX+24,Math.min(bounds.halfX-24,carrier.x+(ownGoalX-carrier.x)*0.30)),
+        y:Math.max(-bounds.halfY+22,Math.min(bounds.halfY-22,carrier.y*0.48))
+      };
+      decision.role="brain-goal-cover";
+    }else if(ervBrainAdvice.focus==="press"){
+      decision.target={
+        x:Math.max(-bounds.halfX+20,Math.min(bounds.halfX-20,carrier.x+(ball.x-carrier.x)*0.18)),
+        y:Math.max(-bounds.halfY+20,Math.min(bounds.halfY-20,carrier.y))
+      };
+      decision.role="brain-press";
+    }
+  }
   const tacticalMove=steerDirection(decision.target,mine,velocities.get(r.currentPlayerId)||{x:0,y:0});
   let learnedSupportMove=null,learnedCarrierMove=null,learnedCarrierKickMode=0;
   const policyReady=neuralPolicy?.obs_dim===42&&neuralPolicy?.deployment_gate_passed===true;
@@ -615,8 +637,6 @@ function think(r){
   // Qwen is a bounded safety reviewer, not a frame-by-frame controller.
   // A fresh high-risk warning can veto speculative neural rapid-fire, but it
   // cannot cancel an evaluated shot, safe pass, or emergency clearance.
-  const brainFresh=Boolean(ervBrainAdvice&&now-(Number(ervBrainAdvice.receivedAt)||0)<70000
-    &&Number(ervBrainAdvice.confidence)>=0.55);
   const brainHighRisk=brainFresh&&ervBrainAdvice.risk==="high";
   const evaluatedKick=["shooting","passing","bank-passing","defensive-clearance","own-goal-clear"].includes(decision.role);
   const neuralKickAllowed=!(brainHighRisk&&ownsBall&&!evaluatedKick);
@@ -868,6 +888,23 @@ app.post("/api/training/policy",async(req,res)=>{
 const brainRate = new Map();
 const brainTelemetry={lastRequestAt:null,lastRole:null,lastResult:"never",lastProviderStatus:null};
 app.get("/api/brain/status",(_req,res)=>res.json({ok:true,keyConfigured:Boolean(process.env.GROQ_API_KEY),model:process.env.GROQ_MODEL||"qwen/qwen3.8-27b",...brainTelemetry}));
+app.post("/api/brain/feedback",async(req,res)=>{
+  if(!dbReady)return res.status(503).json({ok:false,error:"database_unavailable"});
+  const body=req.body||{},sessionId=String(body.sessionId||"").slice(0,100);
+  if(!sessionId||body.eventType!=="turnover"||!body.previousOwner||!body.currentOwner
+    ||!body.mine||!body.ball||![body.mine.x,body.mine.y,body.ball.x,body.ball.y].every(Number.isFinite)
+    ||!Array.isArray(body.players)||body.players.length>8)
+    return res.status(400).json({ok:false,error:"invalid_feedback"});
+  try{
+    const payload={role:String(body.role||"unknown").slice(0,64),reason:String(body.reason||"").slice(0,180),
+      previousOwner:body.previousOwner,currentOwner:body.currentOwner,mine:body.mine,ball:body.ball,
+      ballVelocity:body.ballVelocity||{x:0,y:0},players:body.players};
+    await pool.query("INSERT INTO public.erv_brain_feedback (session_id,event_type,payload) VALUES ($1,'turnover',$2::jsonb)",
+      [sessionId,JSON.stringify(payload)]);
+    brainTelemetry.lastFeedbackAt=new Date().toISOString();
+    return res.json({ok:true,saved:true});
+  }catch(error){console.error("[ERV Brain] feedback save failed:",error.message);return res.status(500).json({ok:false,error:"feedback_save_failed"})}
+});
 app.post("/api/brain/advice", async (req,res) => {
   if (!process.env.GROQ_API_KEY) {brainTelemetry.lastResult="groq_key_missing";console.error("[ERV Brain] GROQ_API_KEY is not configured");return res.status(503).json({ok:false,enabled:false,error:"groq_key_missing"});}
   const now=Date.now(), ip=req.ip||"unknown", day=new Date(now).toISOString().slice(0,10);
@@ -908,6 +945,15 @@ app.post("/api/brain/advice", async (req,res) => {
       opponentShotThreat:Boolean(body.prediction.opponentShotThreat)
     }:{}
   };
+  let recentFeedback=[];
+  if(dbReady){
+    try{
+      const q=await pool.query("SELECT event_type,payload,created_at FROM public.erv_brain_feedback ORDER BY created_at DESC LIMIT 8");
+      recentFeedback=q.rows.map(row=>({type:row.event_type,role:row.payload?.role||"unknown",
+        reason:String(row.payload?.reason||"").slice(0,140),previousOwner:row.payload?.previousOwner?.id??null,
+        currentOwner:row.payload?.currentOwner?.id??null,createdAt:row.created_at}));
+    }catch(error){console.warn("[ERV Brain] feedback memory read failed:",error.message)}
+  }
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),7000);
   try{
     const response=await fetch("https://api.groq.com/openai/v1/chat/completions",{
@@ -916,8 +962,8 @@ app.post("/api/brain/advice", async (req,res) => {
       body:JSON.stringify({
         model:process.env.GROQ_MODEL||"qwen/qwen3.8-27b",
         messages:[
-          {role:"system",content:"You are ERV Brain, a tactical analyst for HaxBall. Analyze only the supplied compact HaxBall state. Return one compact JSON object only: focus (ball_control, pass, shoot, defend, press, support, space), risk (low, medium, high), advice (one short Spanish sentence), confidence (0 to 1). Do not use markdown or reasoning. Priorities: preserve possession; avoid dribbling directly into a defender; do not recommend a shot unless the lane is open and the aim is inside the goal mouth; prefer a safe teammate pass when its lane and receiver are clear; when defending, protect the goal side. Account for player velocity: warn about excessive momentum and counter-steering early to avoid sliding past the ball. Never invent height or unseen actions. You advise a deterministic controller and do not issue raw movement commands."},
-          {role:"user",content:"Return the tactical analysis as JSON for this HaxBall state: "+JSON.stringify(compact)}
+          {role:"system",content:"You are ERV Brain, the strategic brain for a HaxBall bot. Return one compact JSON object only: focus (ball_control, pass, shoot, defend, press, support, space), risk (low, medium, high), advice (one short Spanish sentence), confidence (0 to 1). Use recent match feedback as tactical memory: repeated turnovers mean the previous approach failed, so change the recommendation and explain a safer alternative. Preserve possession; do not dribble into defenders; shoot only with a genuinely open lane and aim inside the goal mouth; pass only when receiver and lane are clear; defend goal-side; account for momentum and brake early. Focus may guide defensive positioning only when the controller confirms an opponent has possession. Never invent height or unseen actions. You advise the local controller; do not issue raw movement commands."},
+          {role:"user",content:"Recent match feedback memory: "+JSON.stringify(recentFeedback)+"\nCurrent HaxBall state: "+JSON.stringify(compact)}
         ],
         temperature:0.1,max_tokens:500,reasoning_effort:"none"
       }),
