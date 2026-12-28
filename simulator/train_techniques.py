@@ -158,6 +158,7 @@ base.FOCUS_STAGES = [
 ]
 base.ERVTacticalScenarioMutator = WallTechniqueScenarioMutator
 base.skill_tracker.enabled = False
+base.skill_tracker.weakest_focus = lambda: (0, 'focused-wall-techniques')
 
 # Always start from the currently approved policy; do not resume a general-play checkpoint.
 base.load_training_checkpoint = lambda model: 0
