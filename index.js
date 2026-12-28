@@ -468,7 +468,7 @@ const patternMemory=window.ERVPatternMemory?window.ERVPatternMemory.create(item=
 
 // The AI runs asynchronously at a low frequency. It can annotate strategy,
 // but it cannot override the real-time physics controller or train in-match.
-let ervBrainLastRequest=0,ervBrainAdvice=null,ervBrainBusy=false;
+let ervBrainLastRequest=0,ervBrainAdvice=null,ervBrainBusy=false,ervBrainStatus='waiting';
 async function requestErvBrain(decision,context){
  const now=Date.now();
  if(ervBrainBusy||now-ervBrainLastRequest<18000)return;
@@ -480,7 +480,9 @@ async function requestErvBrain(decision,context){
    prediction:decision.prediction
   })});
   const result=await response.json().catch(()=>({}));
-  if(result.ok&&result.advice){ervBrainAdvice=result.advice;window.__ervBrainAdvice=ervBrainAdvice;}
+  if(result.ok&&result.advice){ervBrainAdvice=result.advice;ervBrainStatus='connected';window.__ervBrainAdvice=ervBrainAdvice;}
+  else if(result.error==='groq_key_missing')ervBrainStatus='API key missing in Render';
+  else ervBrainStatus=result.error||'temporarily unavailable';
  }catch(error){console.debug("ERV Brain advice unavailable:",error?.message||error)}
  finally{ervBrainBusy=false}
 }
@@ -523,6 +525,7 @@ function think(r){
   // (passes, support, pressing and defensive duties) remain with ERV Tactics.
   let directAction=null;
   const ownsBall=decision.owner&&String(decision.owner.id)===String(r.currentPlayerId);
+  requestErvBrain(decision,{mine,ball,ballVelocity:ballV,players:tacticalPlayers});
   const plannerEligible=false; // Temporarily disabled: approximate planner touches were destabilizing ball control.
   if(plannerEligible){
    try{
@@ -601,7 +604,7 @@ function think(r){
    }
   }else if(mode==='learn'&&!decision.owner&&now-lastDribbleAt>1800){lastPossessor=null}
   if(ticks%90===0){
-   document.getElementById('analysis').textContent='Plan '+role+' · '+(decision.reason||'evaluación de cancha')+' · '+(decision.plannedAlternatives||0)+' alternatives · prediction '+(ballForecast.length?'physics-based':'estimated')+' · look-ahead: '+Math.round(decision.prediction?.lookPoint?.x||0)+','+Math.round(decision.prediction?.lookPoint?.y||0)+' · +0.24s: '+Math.round(decision.prediction?.ballIn025?.x||0)+','+Math.round(decision.prediction?.ballIn025?.y||0)+' · own/opponent arrival: '+(decision.prediction?.bestOwnArrival??'—')+'/'+(decision.prediction?.bestOpponentArrival??'—')+' s · '+decision.teamSize+' teammates / '+decision.opponentCount+' opponents.'+(ervBrainAdvice?' · BRAIN '+ervBrainAdvice.focus+'/'+ervBrainAdvice.risk+': '+ervBrainAdvice.advice:' · Brain: waiting for tactical review');
+   document.getElementById('analysis').textContent='Plan '+role+' · '+(decision.reason||'evaluación de cancha')+' · '+(decision.plannedAlternatives||0)+' alternatives · prediction '+(ballForecast.length?'physics-based':'estimated')+' · look-ahead: '+Math.round(decision.prediction?.lookPoint?.x||0)+','+Math.round(decision.prediction?.lookPoint?.y||0)+' · +0.24s: '+Math.round(decision.prediction?.ballIn025?.x||0)+','+Math.round(decision.prediction?.ballIn025?.y||0)+' · own/opponent arrival: '+(decision.prediction?.bestOwnArrival??'—')+'/'+(decision.prediction?.bestOpponentArrival??'—')+' s · '+decision.teamSize+' teammates / '+decision.opponentCount+' opponents.'+(ervBrainAdvice?' · BRAIN '+ervBrainAdvice.focus+'/'+ervBrainAdvice.risk+': '+ervBrainAdvice.advice:' · Brain: '+ervBrainStatus);
    updateLearningStats();
   }
   return;
