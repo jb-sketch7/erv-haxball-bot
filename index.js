@@ -626,7 +626,7 @@ function think(r){
   let learnedSupportMove=null,learnedCarrierMove=null,learnedCarrierKickMode=0;
   const policyReady=neuralPolicy?.obs_dim===42&&neuralPolicy?.deployment_gate_passed===true;
   const modelMayHelp=["support-run","supporting","1v1-active-press","1v1-controlled-press","1v1-shot-lane","1v1-goal-cover"].includes(decision.role)&&policyReady&&!ownsBall;
-  const modelMayControl=ownsBall&&policyReady;
+  const modelMayControl=false; // The replay showed unstable carrier inputs: never let an unvalidated PPO action override a shot, pass, dribble or recovery target. Keep the learned policy limited to aligned off-ball support until it passes a real-match carrier benchmark.
   if(modelMayHelp||modelMayControl){
     try{
       const learned=neuralAction(buildNeuralObservation(
