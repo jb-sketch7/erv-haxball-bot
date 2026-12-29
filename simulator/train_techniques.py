@@ -22,6 +22,10 @@ class WallTechniqueScenarioMutator(base.ERVTacticalScenarioMutator):
         xh, yh = self._bounds(engine)
         xh, yh = max(xh - self.pad, 20.0), max(yh - self.pad, 20.0)
         for i in range(n):
+            # Keep most resets in the normal mixed-play distribution. Wall/corner
+            # scenarios are a minority drill, never the whole match curriculum.
+            if self.rng.random() >= 0.35:
+                continue
             # Rotate upper/lower walls and both attacking directions.
             side = -1.0 if self.rng.random() < 0.5 else 1.0
             attack = -1.0 if self.rng.random() < 0.5 else 1.0
@@ -47,7 +51,7 @@ class WallTechniqueScenarioMutator(base.ERVTacticalScenarioMutator):
 
 
 class FocusedTechniqueReward:
-    """Reward observable outcomes for corner play, RF-style releases, wall rebounds and retention."""
+    """Symmetric, outcome-based wall technique rewards for both teams."""
     def reset(self, state):
         self.pending = None
 
@@ -56,39 +60,12 @@ class FocusedTechniqueReward:
         out = np.zeros((n, p), dtype=np.float32)
         if prev is None or p < 2:
             return out
-        teams = np.asarray(state.team)
-        red_mask = teams == base.RED
-        blue_mask = teams == base.BLUE
         d_ball = np.linalg.norm(state.ball_pos[:, None, :] - state.player_pos, axis=-1)
-        red_dist = np.where(red_mask, d_ball, np.inf)
-        blue_dist = np.where(blue_mask, d_ball, np.inf)
-        carrier = red_dist.argmin(axis=1)
-        rival = blue_dist.argmin(axis=1)
-        rows = np.arange(n)
-        gap = red_dist[rows, carrier]
-        rival_gap = blue_dist[rows, rival]
-        old_red = np.linalg.norm(prev.ball_pos[:, None, :] - prev.player_pos, axis=-1)
-        old_blue = np.linalg.norm(prev.ball_pos[:, None, :] - prev.player_pos, axis=-1)
-        old_red = np.where(prev.team == base.RED, old_red, np.inf)
-        old_blue = np.where(prev.team == base.BLUE, old_blue, np.inf)
-        old_carrier = old_red.argmin(axis=1)
-        old_rival = old_blue.argmin(axis=1)
-        old_gap = old_red[rows, old_carrier]
-        old_rival_gap = old_blue[rows, old_rival]
+        old_d_ball = np.linalg.norm(prev.ball_pos[:, None, :] - prev.player_pos, axis=-1)
         ball_step = np.linalg.norm(state.ball_pos - prev.ball_pos, axis=-1)
         velocity = np.asarray(state.ball_vel).reshape(n, -1, 2)[:, 0, :]
         old_velocity = np.asarray(prev.ball_vel).reshape(n, -1, 2)[:, 0, :]
         speed_change = np.linalg.norm(velocity - old_velocity, axis=-1)
-
-        # 1) Keep the ball close; punish losing control and reward regaining it.
-        controlled = (gap >= 8.0) & (gap < 34.0)
-        retention = controlled.astype(np.float32) * 0.035
-        retention -= ((old_gap < 34.0) & (gap > 52.0)).astype(np.float32) * 0.055
-        retention += ((old_gap > 48.0) & (gap < 32.0)).astype(np.float32) * 0.075
-        out[rows, carrier] += retention
-
-        # 2) Cornering: exploit the wall while carrying, evade a nearby defender,
-        # then progress inward/forward instead of blindly pushing into the wall.
         hx, hy = 420.0, 187.0
         walls = getattr(state, "walls", None)
         if walls is not None and len(walls):
@@ -97,75 +74,90 @@ class FocusedTechniqueReward:
             if len(points):
                 bounds = np.max(np.abs(points), axis=0)
                 hx, hy = max(float(bounds[0]), 1.0), max(float(bounds[1]), 1.0)
-        near_wall = np.abs(state.ball_pos[:, 1]) > hy * 0.70
-        threatened = rival_gap < 125.0
-        attacked = state.goal_center(attacked=True)
-        attack_vec = attacked[rows, carrier] - state.ball_pos
-        attack_dir = attack_vec / np.maximum(np.linalg.norm(attack_vec, axis=-1, keepdims=True), 1e-6)
-        forward = np.sum(velocity * attack_dir, axis=-1)
-        inward = -np.sign(state.ball_pos[:, 1]) * velocity[:, 1]
-        corner_escape = (controlled & near_wall & threatened &
-                         ((rival_gap > old_rival_gap + 0.15) | (forward > 0.25) | (inward > 0.25)))
-        out[rows[corner_escape], carrier[corner_escape]] += (
-            0.045 + 0.012 * np.clip(forward[corner_escape], 0.0, 2.0)
-            + 0.012 * np.clip(inward[corner_escape], 0.0, 2.0)
-        )
 
-        # 3) RF-style controlled release: a sharp ball acceleration away from the
-        # carrier followed by same-team recovery. This scores successful sequences,
-        # not raw kick-button spam.
-        if self.pending is None or len(self.pending["age"]) != n:
+        if self.pending is None or self.pending["age"].shape != (n, 2):
             self.pending = {
-                "active": np.zeros(n, dtype=bool),
-                "age": np.zeros(n, dtype=np.int32),
-                "start": np.zeros((n, 2), dtype=np.float32),
-                "player": np.zeros(n, dtype=np.int64),
+                "active": np.zeros((n, 2), dtype=bool),
+                "age": np.zeros((n, 2), dtype=np.int32),
+                "start": np.zeros((n, 2, 2), dtype=np.float32),
             }
         pending = self.pending
         pending["age"][pending["active"]] += 1
-        release = (old_gap < 33.0) & (gap > 47.0) & (speed_change > 0.55) & (ball_step > 2.0)
-        pending["active"][release] = True
-        pending["age"][release] = 0
-        pending["start"][release] = prev.ball_pos[release]
-        pending["player"][release] = old_carrier[release]
-        travel = np.linalg.norm(state.ball_pos - pending["start"], axis=-1)
-        regained = pending["active"] & (gap < 35.0) & (travel > 28.0) & (pending["age"] <= 18)
-        if np.any(regained):
-            out[rows[regained], carrier[regained]] += 0.12
-            pending["active"][regained] = False
-        lost = pending["active"] & (rival_gap < gap)
-        expired = pending["active"] & (pending["age"] > 18)
-        pending["active"][lost | expired | terminated | truncated] = False
+        rows = np.arange(n)
 
-        # 4) Bunny-jump proxy: close player/ball alignment at the wall and a
-        # wall-induced vertical velocity reversal, followed by controlled recovery.
-        wall_contact = np.abs(state.ball_pos[:, 1]) > hy * 0.88
-        rebound = (velocity[:, 1] * old_velocity[:, 1] < -0.05) & (np.abs(old_velocity[:, 1]) > 0.15)
-        player = state.player_pos[rows, carrier]
-        above_ball_proxy = (np.abs(player[:, 0] - state.ball_pos[:, 0]) < 22.0) & (
-            np.abs(player[:, 1] - state.ball_pos[:, 1]) < 30.0)
-        wall_technique = wall_contact & rebound & above_ball_proxy & (gap < 38.0)
-        out[rows[wall_technique], carrier[wall_technique]] += 0.10
+        for team_index, team in enumerate((base.RED, base.BLUE)):
+            own = np.asarray(state.team) == team
+            rival = ~own
+            own_now = np.where(own, d_ball, np.inf)
+            rival_now = np.where(rival, d_ball, np.inf)
+            own_old = np.where(np.asarray(prev.team) == team, old_d_ball, np.inf)
+            rival_old = np.where(np.asarray(prev.team) != team, old_d_ball, np.inf)
+            carrier = own_now.argmin(axis=1)
+            rival_idx = rival_now.argmin(axis=1)
+            gap = own_now[rows, carrier]
+            rival_gap = rival_now[rows, rival_idx]
+            old_gap = own_old[rows, own_old.argmin(axis=1)]
+            old_rival_gap = rival_old[rows, rival_old.argmin(axis=1)]
+
+            controlled = (gap >= 8.0) & (gap < 34.0)
+            retention = controlled.astype(np.float32) * 0.025
+            retention -= ((old_gap < 34.0) & (gap > 52.0)).astype(np.float32) * 0.045
+            retention += ((old_gap > 48.0) & (gap < 32.0)).astype(np.float32) * 0.055
+            out[rows, carrier] += retention
+
+            near_wall = np.abs(state.ball_pos[:, 1]) > hy * 0.70
+            attacked = state.goal_center(attacked=True)
+            attack_vec = attacked[rows, carrier] - state.ball_pos
+            attack_dir = attack_vec / np.maximum(np.linalg.norm(attack_vec, axis=-1, keepdims=True), 1e-6)
+            forward = np.sum(velocity * attack_dir, axis=-1)
+            inward = -np.sign(state.ball_pos[:, 1]) * velocity[:, 1]
+            escape = controlled & near_wall & (rival_gap < 125.0) & (
+                (rival_gap > old_rival_gap + 0.15) | (forward > 0.25) | (inward > 0.25)
+            )
+            out[rows[escape], carrier[escape]] += (
+                0.035 + 0.010 * np.clip(forward[escape], 0.0, 2.0)
+                + 0.010 * np.clip(inward[escape], 0.0, 2.0)
+            )
+
+            slot = pending["active"][:, team_index]
+            release = (old_gap < 33.0) & (gap > 47.0) & (speed_change > 0.55) & (ball_step > 2.0)
+            pending["active"][release, team_index] = True
+            pending["age"][release, team_index] = 0
+            pending["start"][release, team_index] = prev.ball_pos[release]
+            travel = np.linalg.norm(state.ball_pos - pending["start"][:, team_index], axis=-1)
+            regained = pending["active"][:, team_index] & (gap < 35.0) & (travel > 28.0) & (
+                pending["age"][:, team_index] <= 18
+            )
+            out[rows[regained], carrier[regained]] += 0.10
+            lost = pending["active"][:, team_index] & (rival_gap < gap)
+            expired = pending["active"][:, team_index] & (pending["age"][:, team_index] > 18)
+            pending["active"][regained | lost | expired | terminated | truncated, team_index] = False
+
+            wall_contact = np.abs(state.ball_pos[:, 1]) > hy * 0.88
+            rebound = (velocity[:, 1] * old_velocity[:, 1] < -0.05) & (np.abs(old_velocity[:, 1]) > 0.15)
+            player = state.player_pos[rows, carrier]
+            aligned = (np.abs(player[:, 0] - state.ball_pos[:, 0]) < 22.0) & (
+                np.abs(player[:, 1] - state.ball_pos[:, 1]) < 30.0
+            )
+            bunny_proxy = wall_contact & rebound & aligned & (gap < 38.0)
+            out[rows[bunny_proxy], carrier[bunny_proxy]] += 0.07
         return out
 
 
-# One and only one reward stage: no general attack, passing, defence or team-play curriculum.
+# Keep ERV's full adaptive curriculum (control, attack, defence, positioning and
+# team play). Add a small wall-technique reward to every stage; wall situations
+# are sampled in only 35% of resets so the agent cannot learn to camp corners.
 base.FOCUS_STAGES = [
-    ("wall-techniques", [
-        (base.skill_tracker, 0.0),
-        (FocusedTechniqueReward(), 1.0),
-    ])
+    (name, terms + [(FocusedTechniqueReward(), 0.18)])
+    for name, terms in base.FOCUS_STAGES
 ]
 base.ERVTacticalScenarioMutator = WallTechniqueScenarioMutator
-base.skill_tracker.enabled = False
-base.skill_tracker.weakest_focus = lambda: (0, 'focused-wall-techniques')
+base.skill_tracker.enabled = True
 
-# Always start from the currently approved policy; do not resume a general-play checkpoint.
+# Start from the approved incumbent, then apply replay imitation pretraining
+# and PPO. Candidate stays separate until it beats the incumbent in all formats.
 base.load_training_checkpoint = lambda model: 0
-base.pretrain_from_replay = lambda model: None
-base.clear_training_checkpoint = lambda: None
 
-# Keep any passing technique candidate separate from the live website policy.
 def save_candidate(policy):
     if policy.get("deployment_gate_passed") is not True or not policy.get("evaluation"):
         raise RuntimeError("Technique candidate did not pass the evaluation gate.")
