@@ -1,2 +1,2 @@
 Start a fresh balanced 500-iteration ERV run: replay behavioral cloning warm-start from verified K.I.K.O. HBR2 inputs, then adaptive PPO across general match play with 35% wall/corner drills. Include pressure, defence, attack, positioning, retention, pass completion, RFS-style releases and bunny-jump rebound proxies. Keep the candidate separate and publish only if it beats the approved incumbent in 1v1, 2v2, 3v3 and 4v4 on Classic and Futsal.
-run-2026-12-29-balanced-bc-ppo-chameleon-jafkc2
+run-2026-12-29-balanced-bc-ppo-chameleon-jafkc2-artifact-path-fix
