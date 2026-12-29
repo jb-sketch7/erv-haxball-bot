@@ -161,7 +161,7 @@ base.load_training_checkpoint = lambda model: 0
 def save_candidate(policy):
     if policy.get("deployment_gate_passed") is not True or not policy.get("evaluation"):
         raise RuntimeError("Technique candidate did not pass the evaluation gate.")
-    target = Path("artifacts/erv-technique-candidate.json")
+    target = Path("simulator/artifacts/erv-technique-candidate.json")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(policy, separators=(",", ":")))
     base.update_status(message=f"Technique candidate saved separately: {target}")
