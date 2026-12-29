@@ -3,6 +3,7 @@ name: Test ERV tactics
 on:
   push:
     paths:
+      - "index.js"
       - "public/erv-tactics.js"
       - "tests/**"
       - ".github/workflows/test-erv-tactics.yml"
