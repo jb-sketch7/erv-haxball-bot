@@ -1,4 +1,4 @@
-name: ERV focused wall techniques - 500 iterations
+name: ERV balanced PPO + human imitation + wall techniques - 500 iterations
 
 on:
   workflow_dispatch:
@@ -46,7 +46,13 @@ jobs:
           print("Approved starting policy:", p.get("name"))
           PY
 
-      - name: Run exactly 500 focused technique iterations
+      - name: Build behavioral-cloning dataset from verified K.I.K.O. replay
+        run: |
+          python simulator/replay_pretrain.py \
+            --input simulator/data/kiko_replay.hbr2.b64 \
+            --output "$RUNNER_TEMP/erv-human-imitation.npz"
+
+      - name: Run 500 balanced PPO iterations with replay imitation
         env:
           ERV_GITHUB_TRAIN: "1"
           ERV_MAX_ITERATIONS: "500"
@@ -56,8 +62,9 @@ jobs:
           ERV_PPO_MINIBATCHES: "4"
           ERV_EVAL_EVERY: "100"
           ERV_EVAL_ENVS: "2"
-          ERV_EVAL_DECISIONS: "100"
+          ERV_EVAL_DECISIONS: "250"
           ERV_LIVE_POLICY_PATH: simulator/live-policy.json
+          ERV_REPLAY_DATASET: ${{ runner.temp }}/erv-human-imitation.npz
         run: |
           # Run from repository root so checkpoint_file() resolves correctly.
           python simulator/train_techniques.py
