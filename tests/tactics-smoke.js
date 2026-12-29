@@ -156,6 +156,8 @@ console.log("ERV corner-finishing regression passed: shot lane, wall-bank candid
 const fs = require("node:fs");
 const path = require("node:path");
 const controllerSource = fs.readFileSync(path.join(__dirname, "..", "index.js"), "utf8");
+assert.match(controllerSource, /const modelMayControl=false;/,
+  "an unvalidated PPO carrier action must never override tactical ball control");
 const obsStart = controllerSource.indexOf("function buildNeuralObservation(");
 const obsEnd = controllerSource.indexOf("\nfunction readFieldBounds(", obsStart);
 assert.ok(obsStart >= 0 && obsEnd > obsStart, "live neural observation function must remain available");
